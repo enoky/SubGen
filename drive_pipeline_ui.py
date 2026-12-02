@@ -283,11 +283,46 @@ def project_check(root: str, s: dict) -> list[tuple[bool, str]]:
     ]
 
 
+# ---------------------------------------------------------------- theme
+
+INDIGO_DEEP = "#0F0B26"   # page background
+INDIGO_CARD = "#1A1442"   # cards, header
+INDIGO = "#3B2C8C"        # accents, borders
+GOLD = "#E6B547"          # primary: buttons, switches, progress
+GOLD_SOFT = "#F3D488"     # headings
+
+THEME_CSS = f"""
+body, .q-page, .q-layout {{ background: {INDIGO_DEEP} !important; }}
+.q-card, .q-expansion-item {{ background: {INDIGO_CARD} !important; border: 1px solid {INDIGO}55; }}
+.q-expansion-item {{ border-radius: 6px; }}
+.q-header {{ background: linear-gradient(90deg, {INDIGO_CARD}, {INDIGO}) !important;
+             border-bottom: 1px solid {GOLD}66; }}
+.q-btn.bg-primary {{ color: {INDIGO_DEEP} !important; font-weight: 600; }}
+.q-menu, .q-tooltip {{ background: {INDIGO_CARD} !important; border: 1px solid {INDIGO}; }}
+.q-tooltip {{ color: {GOLD_SOFT}; }}
+.gold-heading {{ color: {GOLD_SOFT}; letter-spacing: .02em; }}
+.q-expansion-item .q-item__section--avatar .q-icon {{ color: {GOLD}; }}
+.nicegui-code {{ background: {INDIGO_DEEP} !important; border: 1px solid {INDIGO}88; }}
+.nicegui-code pre {{ background: transparent !important; white-space: pre-wrap; word-break: break-all; }}
+.nicegui-log {{ background: #0A0820 !important; border: 1px solid {INDIGO}88; border-radius: 6px;
+                color: #D9D3F5; padding: 6px 8px; }}
+"""
+
+
+def apply_theme() -> None:
+    ui.dark_mode(True)
+    ui.colors(primary=GOLD, secondary=INDIGO, accent=GOLD_SOFT, dark=INDIGO_DEEP,
+              dark_page=INDIGO_DEEP, positive="#7FD1A0", negative="#F07A8A",
+              warning=GOLD, info="#8C7CF0")
+    ui.add_css(THEME_CSS)
+
+
 # ---------------------------------------------------------------- pages
 
 
 @ui.page("/login")
 def login_page() -> None:
+    apply_theme()
     def attempt() -> None:
         if PASSWORD and secrets.compare_digest(pw.value or "", PASSWORD):
             app.storage.user["authenticated"] = True
@@ -296,7 +331,7 @@ def login_page() -> None:
             ui.notify("Wrong password", type="negative")
 
     with ui.card().classes("absolute-center w-80"):
-        ui.label("SubGen").classes("text-h6")
+        ui.label("SubGen").classes("text-h6 gold-heading")
         pw = ui.input("Password", password=True, password_toggle_button=True).classes("w-full") \
             .on("keydown.enter", attempt)
         ui.button("Log in", on_click=attempt).classes("w-full")
@@ -318,11 +353,10 @@ def main_page() -> None:
 
     s = settings()
     ui.page_title("SubGen · Drive pipeline")
-    ui.colors(primary="#4F3BA9")
-    ui.add_css(".nicegui-code pre { white-space: pre-wrap; word-break: break-all; }")
+    apply_theme()
 
     with ui.header().classes("items-center justify-between py-2"):
-        ui.label("SubGen · Drive pipeline").classes("text-h6")
+        ui.label("SubGen · Drive pipeline").classes("text-h6 gold-heading")
         where = "Colab" if drive_pipeline.on_colab() else "local"
         ui.label(where).classes("text-caption opacity-80")
 
@@ -330,7 +364,7 @@ def main_page() -> None:
         # ------------------------------------------------ left: form
         with ui.column().classes("w-[460px] shrink-0 gap-2"):
             with ui.card().classes("w-full"):
-                ui.label("Project").classes("text-subtitle1 text-weight-medium")
+                ui.label("Project").classes("text-subtitle1 text-weight-medium gold-heading")
                 root_in = ui.input(
                     "Project folder",
                     placeholder=drive_pipeline.DEFAULT_ROOT.as_posix() if drive_pipeline.on_colab()
@@ -344,7 +378,7 @@ def main_page() -> None:
                     with chips:
                         for ok, text in project_check(s["root"], s):
                             ui.chip(text, icon="check" if ok else "close",
-                                    color="positive" if ok else "grey-5").props("dense outline")
+                                    color="positive" if ok else "grey-6").props("dense outline")
 
                 root_in.on("blur", refresh_chips)
                 root_in.on("keydown.enter", refresh_chips)
@@ -422,7 +456,7 @@ def main_page() -> None:
 
             with ui.card().classes("w-full"):
                 with ui.row().classes("items-center justify-between w-full"):
-                    ui.label("Output").classes("text-subtitle1 text-weight-medium")
+                    ui.label("Output").classes("text-subtitle1 text-weight-medium gold-heading")
                     refresh_btn = ui.button(icon="refresh").props("flat dense round")
                 outputs = ui.column().classes("w-full gap-1")
 
@@ -528,7 +562,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         PASSWORD = args.password
         os.environ["SUBGEN_UI_PASSWORD"] = args.password  # seen by uvicorn's worker import too
     ui.run(
-        host=args.host, port=args.port, title="SubGen", reload=False,
+        host=args.host, port=args.port, title="SubGen", reload=False, dark=True,
         show=not args.no_browser, show_welcome_message=True,
         storage_secret=os.environ.get("SUBGEN_UI_SECRET") or secrets.token_hex(16),
         favicon="🎬",
