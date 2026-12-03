@@ -280,28 +280,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.set_defaults(progress=True)
     parser.add_argument(
-        "--mp4",
-        action="store_true",
-        help=(
-            "Also render a 1920x1080 bluescreen video of the subtitles (Yatra One, "
-            "white with drop shadow) muxed with the input's audio."
-        ),
-    )
-    parser.add_argument(
-        "--mp4-output",
-        type=Path,
-        help="MP4 output path (implies --mp4). Defaults to the SRT path with an .mp4 extension.",
-    )
-    parser.add_argument(
-        "--mp4-encoder",
-        choices=("auto", "h264_nvenc", "hevc_nvenc", "libx264"),
-        default="auto",
-        help=(
-            "Video encoder for --mp4. auto tries h264_nvenc, then libx264; with "
-            "--background-clips it tries hevc_nvenc, h264_nvenc, then libx264."
-        ),
-    )
-    parser.add_argument(
         "--no-retime",
         dest="retime",
         action="store_false",
@@ -321,15 +299,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.30,
         help="Seconds a subtitle stays after its speech stops (default 0.30).",
-    )
-    parser.add_argument(
-        "--background-clips",
-        type=Path,
-        help=(
-            "Directory of .mp4 clips (implies --mp4). They are joined in filename order, "
-            "cropped and scaled to 1920x1080, and used as the video background instead of "
-            "chroma blue. Their audio is dropped."
-        ),
     )
     parser.add_argument(
         "--verbose",
@@ -1161,21 +1130,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Wrote {len(cues)} sentence-level subtitles to {output_path}")
     words_path = write_word_timings(aligned, output_path)
     print(f"Wrote word timings to {words_path} (used for short-phrase subtitles)")
-
-    if args.mp4 or args.mp4_output or args.background_clips:
-        import srt2mp4
-
-        free_torch_memory()
-        mp4_path = args.mp4_output or output_path.with_suffix(".mp4")
-        stage(args, f"Rendering subtitle video: {mp4_path}")
-        srt2mp4.render_video(
-            srt2mp4.parse_srt(output_path),
-            audio_path,
-            mp4_path,
-            encoder=args.mp4_encoder,
-            background_clips=args.background_clips,
-        )
-        print(f"Wrote subtitle video to {mp4_path}")
 
     stage(args, "Done")
     return 0
