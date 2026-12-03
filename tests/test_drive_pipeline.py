@@ -119,3 +119,8 @@ def test_music_found_in_the_main_folder_next_to_a_shorts_folder(tmp_path):
     assert cands[1] == tmp_path / "subgen" / "528Hz_ambient.m4a"
     main = dp.music_candidates(tmp_path / "subgen", "m.m4a")  # already the main folder: no duplicate
     assert main == [tmp_path / "subgen" / "m.m4a", dp.DEFAULT_ROOT / "m.m4a"]
+
+
+def test_position_option():
+    assert dp.build_parser().parse_args([]).position == "center"
+    assert dp.build_parser().parse_args(["--position", "bottom"]).position == "bottom"

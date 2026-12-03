@@ -56,3 +56,29 @@ def test_word_far_outside_its_cue_is_ignored():
 def test_too_short_to_split_stays_one_subtitle():
     out = p.phrase_cues([(5.0, 5.5, "Reason can't lift the veil of the unknowable, the Initiates said.")], [])
     assert len(out) == 1 and out[0].text.startswith("Reason")
+
+
+def test_bottom_parts_fit_two_landscape_lines():
+    import srt2mp4
+
+    font = srt2mp4.ImageFont.truetype(str(srt2mp4.FONT_PATH), srt2mp4.VIDEO_STYLE.font_size)
+    width = srt2mp4.VIDEO_STYLE.max_width - 2 * srt2mp4.VIDEO_STYLE.stroke_width
+    text = ("Philosophy asked after what could be known, while metaphysics tried to cross over into the "
+            "unknowable, and the Initiates, watching both, said that reason can't lift the veil of the "
+            "unknowable but it can tell us certain things the mind is compelled to accept as true.")
+    parts = p.split_balanced(text)
+    assert " ".join(parts) == text
+    assert len(parts) == -(-len(text) // p.BOTTOM_MAX_CHARS)  # as few parts as fit
+    assert all(len(srt2mp4.wrap(x, font, width)) <= 2 for x in parts)
+    assert parts[0].endswith("known,")  # a comma near the balanced point wins
+    for part in parts[:-1]:  # never cut after "the", "of", ...
+        assert p.word_key(part.split()[-1]) not in p.WEAK_ENDINGS
+
+
+def test_bottom_keeps_fitting_cues_whole_and_balances_the_rest():
+    short = "Reason can't lift the veil of the unknowable, the Initiates said."
+    assert p.split_balanced(short) == [short]
+    text = ("helped break apart the Golden Dawn under its one-time leader MacGregor Mathers and shrank "
+            "Crowley's own orders until they were very small")
+    a, b = p.split_balanced(text)
+    assert abs(len(a) - len(b)) < 30 and p.word_key(a.split()[-1]) not in p.WEAK_ENDINGS

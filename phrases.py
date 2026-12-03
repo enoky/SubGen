@@ -29,6 +29,10 @@ from pathlib import Path
 import srt
 
 MAX_CHARS = 24  # about two short lines at the Shorts phrase size
+# Landscape subtitles at the bottom: at most two lines (the 1920x1080 subtitle font fits
+# about 53 characters a line), so long sentences are cut into a few timed parts.
+BOTTOM_MAX_CHARS = 84
+STRONG_BREAK = re.compile(r"[;:.!?…—–][\"'”’»)\]]*$")
 MIN_CHARS = 8  # don't close a phrase at a comma before it has this much
 OVERFLOW = 8  # ...but a phrase may run this much longer to end at punctuation
 PAUSE_REACH = 0.7  # how far from the estimate a phrase start may snap to the end of a pause
@@ -91,6 +95,47 @@ def split_phrases(text: str, max_chars: int = MAX_CHARS, min_chars: int = MIN_CH
         tail = phrases.pop()
         phrases[-1] = phrases[-1] + tail
     return [" ".join(p) for p in phrases]
+
+
+def split_balanced(text: str, max_chars: int = BOTTOM_MAX_CHARS) -> list[str]:
+    """Break one subtitle into the fewest parts of at most ``max_chars``, of about equal
+    length, cutting at punctuation where it is near the balanced point (sentence and
+    clause ends first, then commas) and never after "the", "of", .... A subtitle that
+    already fits stays whole. Made for captions of up to two lines."""
+    words = text.split()
+    if len(" ".join(words)) <= max_chars or len(words) < 2:
+        return [" ".join(words)] if words else []
+    parts: list[str] = []
+    while words:
+        total = len(" ".join(words))
+        if total <= max_chars:
+            parts.append(" ".join(words))
+            break
+        n = -(-total // max_chars)  # parts still needed
+        target = total / n
+        best, best_cost, length = None, None, -1
+        for i, word in enumerate(words[:-1]):
+            length += len(word) + 1  # characters in words[:i + 1]
+            rest = total - length - 1
+            if length > max_chars:
+                break
+            if rest > (n - 1) * max_chars:
+                continue  # the rest wouldn't fit in the parts left
+            cost = abs(length - target) / target
+            if STRONG_BREAK.search(word):
+                cost -= 0.8
+            elif BREAK_AFTER.search(word):
+                cost -= 0.45
+            elif word_key(word) in WEAK_ENDINGS:
+                cost += 0.6
+            if best_cost is None or cost < best_cost:
+                best, best_cost = i, cost
+        if best is None:  # a single huge word run: cut where it fills the part
+            best = max(0, min(len(words) - 2, next(
+                (i for i in range(len(words)) if len(" ".join(words[:i + 2])) > max_chars), 0)))
+        parts.append(" ".join(words[:best + 1]))
+        words = words[best + 1:]
+    return parts
 
 
 def load_words(path: Path) -> list[tuple[str, float | None, float | None]]:
@@ -161,12 +206,14 @@ def phrase_cues(
     words: list[tuple[str, float | None, float | None]] | None = None,
     max_chars: int = MAX_CHARS,
     min_duration: float = 0.3,
+    split=split_phrases,
 ) -> list[Phrase]:
-    """Split each (start, end, text) cue into timed phrases."""
+    """Split each (start, end, text) cue into timed phrases. ``split(text, max_chars)``
+    breaks the text: ``split_phrases`` (Shorts) or ``split_balanced`` (bottom captions)."""
     word_times = word_times_from_transcript(cues, words) if words else None
     out: list[Phrase] = []
     for ci, (start, end, text) in enumerate(cues):
-        parts = split_phrases(text, max_chars)
+        parts = split(text, max_chars)
         if len(parts) <= 1:
             out.append(Phrase(start, end, text.strip()))
             continue
@@ -215,19 +262,26 @@ def write_phrase_srt(phrases: list[Phrase], path: Path) -> None:
     Path(path).write_text(srt.compose(subs), encoding="utf-8")
 
 
-def phrase_srt(audio: Path, srt_in: Path, srt_out: Path, words_json: Path | None = None) -> list[Phrase]:
+def phrase_srt(audio: Path, srt_in: Path, srt_out: Path, words_json: Path | None = None,
+               bottom: bool = False) -> list[Phrase]:
     """Write ``srt_out``: ``srt_in`` split into phrases, timed with the word timings in
-    ``words_json`` when given (and present), otherwise from the speech in ``audio``."""
+    ``words_json`` when given (and present), otherwise from the speech in ``audio``.
+    ``bottom``: two-line parts for landscape captions instead of short Shorts phrases."""
     from retime import detect_pauses
 
     subs = list(srt.parse(Path(srt_in).read_text(encoding="utf-8-sig")))
     cues = [(s.start.total_seconds(), s.end.total_seconds(), " ".join(s.content.split())) for s in subs]
     words = load_words(words_json) if words_json and Path(words_json).is_file() else None
     pauses = detect_pauses(audio, duration=cues[-1][1] if cues else None)
-    phrases = phrase_cues(cues, pauses, words)
+    if bottom:
+        phrases = phrase_cues(cues, pauses, words, max_chars=BOTTOM_MAX_CHARS, min_duration=0.8,
+                              split=split_balanced)
+    else:
+        phrases = phrase_cues(cues, pauses, words)
     write_phrase_srt(phrases, srt_out)
     how = "word timings" if words else "the speech in the audio"
-    print(f"Split {len(cues)} subtitles into {len(phrases)} short phrases (timed from {how})", flush=True)
+    what = "two-line parts" if bottom else "short phrases"
+    print(f"Split {len(cues)} subtitles into {len(phrases)} {what} (timed from {how})", flush=True)
     return phrases
 
 
@@ -237,10 +291,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("srt", type=Path)
     ap.add_argument("-o", "--output", type=Path, help="Defaults to <srt stem>_phrases.srt.")
     ap.add_argument("--words", type=Path, help="Word timings JSON written by subgen (<srt stem>.words.json).")
+    ap.add_argument("--bottom", action="store_true",
+                    help=f"Longer parts (up to ~{BOTTOM_MAX_CHARS} characters, two lines) for landscape "
+                         "subtitles at the bottom, instead of Shorts phrases.")
     args = ap.parse_args(argv)
-    out = args.output or args.srt.with_name(args.srt.stem + "_phrases.srt")
+    suffix = "_bottom.srt" if args.bottom else "_phrases.srt"
+    out = args.output or args.srt.with_name(args.srt.stem + suffix)
     words = args.words or args.srt.with_suffix(".words.json")
-    phrase_srt(args.audio, args.srt, out, words)
+    phrase_srt(args.audio, args.srt, out, words, bottom=args.bottom)
     print(f"Wrote {out}")
     return 0
 

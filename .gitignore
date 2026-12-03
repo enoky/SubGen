@@ -211,3 +211,4 @@ audio.wav
 audio.srt
 /.codex
 /project
+.nicegui/

@@ -334,3 +334,22 @@ def test_shorts_phrases_sit_at_the_bottom_above_the_shorts_title_area():
 def test_shorts_default_to_no_tint():
     assert s.default_tint_opacity(short=True) == 0.0
     assert s.default_tint_opacity(short=False) == s.VIDEO_STYLE.tint_opacity
+
+
+def test_bottom_position_sits_near_the_bottom_and_grows_upward():
+    style = s.bottom_style(s.VIDEO_STYLE)
+    font = s.ImageFont.truetype(str(s.FONT_PATH), style.font_size)
+    one = s.render_card("Reason can't lift the veil.", font, style, transparent=True)
+    two = s.render_card("Reason can't lift the veil of the unknowable, the Initiates said, but it "
+                        "can tell us certain things.", font, style, transparent=True)
+    box1 = one.getchannel("A").point(lambda v: 255 if v > 200 else 0).getbbox()
+    box2 = two.getchannel("A").point(lambda v: 255 if v > 200 else 0).getbbox()
+    assert one.size == (1920, 1080)
+    assert 940 < box1[3] < 1010 and abs(box1[3] - box2[3]) < 15  # same bottom line, inside title-safe
+    assert box2[1] < box1[1] - 60  # the second line goes above, not below
+
+
+def test_bottom_position_leaves_shorts_alone():
+    shorts = s.shorts_phrase_style(s.VIDEO_STYLE)
+    assert s.bottom_style(shorts) == shorts
+    assert s.bottom_style(s.VIDEO_STYLE).text_bottom == s.LANDSCAPE_BOTTOM
