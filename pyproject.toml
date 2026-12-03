@@ -5,7 +5,6 @@ requires-python = ">=3.12"
 dependencies = [
     "deepmultilingualpunctuation>=1.0.1",
     "en-core-web-lg",
-    "gradio>=6.31.0",
     "nicegui>=4.1.0",
     "nvidia-cublas-cu12>=12.9.2.10 ; sys_platform == 'win32'",
     "openai-whisper>=20250625",
