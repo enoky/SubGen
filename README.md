@@ -132,6 +132,16 @@ uv run python -m srt2mp4 subtitles.srt narration.wav out.mp4 --clips path\to\cli
   It is part of the subtitle overlay, so it costs no extra encoding time. Change it
   with `--tint "#RRGGBB"` and `--tint-opacity 0.3`, or turn it off with
   `--tint-opacity 0`.
+- Subtitles sit dead centre by default. `--position bottom` puts them near the bottom
+  like regular captions (inside the title-safe area). Long sentences are then cut into
+  timed parts of at most two lines: a cue that fits stays whole, and longer ones are split
+  into the fewest roughly equal parts, preferring sentence and clause ends, then commas,
+  and never ending on "the", "of", and so on. The parts are timed from the word timings
+  (or the speech in the audio), like Shorts phrases. They are saved as
+  `narration_bottom.srt`; the sentence SRT stays as it is for YouTube captions.
+  `--sentences` keeps whole sentences at the bottom. On its own:
+  `uv run python -m phrases narration.wav narration.srt --bottom`, then
+  `python -m srt2mp4 ... --position bottom`.
 - The encoding is tuned for YouTube 1080p uploads: HEVC (NVENC) quality-targeted VBR
   averaging around 10 Mbps, a keyframe every 2 seconds, BT.709 tags, AAC-LC 48 kHz
   stereo at 384 kbps, and `+faststart`.

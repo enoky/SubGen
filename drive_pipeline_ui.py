@@ -156,6 +156,7 @@ DEFAULTS: dict = {
     "extra": "",
     "fmt": "auto",
     "encoder": "auto",
+    "position": "center",
     "sentences": False,
     "clips_mode": "auto",
     "cpu_filters": False,
@@ -225,6 +226,8 @@ def build_command(s: dict) -> list[str]:
         cmd += ["--format", s["fmt"]]
     if s["encoder"] != "auto":
         cmd += ["--encoder", s["encoder"]]
+    if s["position"] != "center":
+        cmd += ["--position", s["position"]]
     if s["sentences"]:
         cmd.append("--sentences")
     if s["clips_mode"] == "copy":
@@ -402,7 +405,9 @@ def main_page() -> None:
                     ui.select(list(FORMATS), label="Format").bind_value(s, "fmt").props("dense").classes("w-36")
                     ui.select(list(ENCODERS), label="Encoder").bind_value(s, "encoder").props("dense") \
                         .classes("w-36")
-                ui.switch("Shorts: whole sentences instead of phrases").bind_value(s, "sentences")
+                ui.select({"center": "Centre", "bottom": "Bottom (split long sentences)"},
+                          label="Subtitle position (landscape)").bind_value(s, "position")                     .props("dense").classes("w-full")                     .tooltip("Shorts always put short phrases near the bottom")
+                ui.switch("Whole sentences (don't split into phrases / parts)").bind_value(s, "sentences")
                 ui.toggle({"auto": "Auto", "copy": "Copy clips first", "stream": "Stream clips"}) \
                     .bind_value(s, "clips_mode").props("dense no-caps")
                 ui.switch("CPU filters (skip GPU crop/scale/overlay)").bind_value(s, "cpu_filters")

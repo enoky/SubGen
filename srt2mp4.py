@@ -99,6 +99,12 @@ def default_tint_opacity(short: bool) -> float:
     return SHORTS_TINT_OPACITY if short else VIDEO_STYLE.tint_opacity
 FORMATS = ("auto", "landscape", "shorts")
 
+# Landscape subtitles: dead centre (default) or near the bottom like regular captions.
+POSITIONS = ("center", "bottom")
+# Bottom edge of the text block (descenders included), as a fraction of the height:
+# 994 px of 1080, inside the title-safe area and clear of YouTube's progress bar.
+LANDSCAPE_BOTTOM = 0.92
+
 
 def is_portrait(style: Style) -> bool:
     return style.height > style.width
@@ -115,6 +121,12 @@ def shorts_phrase_style(style: Style) -> Style:
     upward), in a column narrow enough to clear the buttons down the right side."""
     return replace(shorts_style(style), font_size=80, line_height=112, max_width=760,
                    text_bottom=SHORTS_PHRASE_BOTTOM / SHORTS_LAYOUT["height"])
+
+
+def bottom_style(style: Style) -> Style:
+    """Landscape subtitles sitting near the bottom (more lines grow upward). Portrait
+    styles are returned unchanged: Shorts have their own bottom layout."""
+    return style if is_portrait(style) else replace(style, text_bottom=LANDSCAPE_BOTTOM)
 
 
 def clips_are_portrait(clips: Path | Sequence[Path], probe_cache: Path | None = None) -> bool:
@@ -1222,6 +1234,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tint-opacity", type=float, default=None,
                     help=f"Strength of the tint, 0-1 (default {VIDEO_STYLE.tint_opacity:g}, or "
                          f"{SHORTS_TINT_OPACITY:g} for Shorts; 0 turns it off).")
+    ap.add_argument("--position", choices=POSITIONS, default="center",
+                    help="Landscape subtitles dead centre (default) or near the bottom. The SRT is used "
+                         "as is; split long cues first with python -m phrases --bottom.")
     ap.add_argument(
         "--cpu-filters", action="store_true",
         help="Skip the GPU filter routes: crop, scale and overlay on the CPU (GPU still decodes/encodes).",
@@ -1241,14 +1256,17 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("srt and audio are required (unless --check)")
 
     cues = parse_srt(args.srt)
+    style = replace(VIDEO_STYLE, tint=args.tint, tint_opacity=(
+        args.tint_opacity if args.tint_opacity is not None else default_tint_opacity(
+            args.fmt == "shorts" or (args.fmt == "auto" and clips_are_portrait(args.clips))))
+    ) if args.clips else None
+    if args.position == "bottom":
+        short = args.fmt == "shorts" or (args.fmt == "auto" and args.clips and clips_are_portrait(args.clips))
+        style = style_for_format(style or STYLE, "shorts" if short else "landscape")
+        style = bottom_style(style)
     output = render_video(
         cues, args.audio, args.output or args.srt.with_suffix(".mp4"), args.encoder, args.keep_frames,
-        background_clips=args.clips, cpu_filters=args.cpu_filters,
-        style=replace(VIDEO_STYLE, tint=args.tint, tint_opacity=(
-            args.tint_opacity if args.tint_opacity is not None else default_tint_opacity(
-                args.fmt == "shorts" or (args.fmt == "auto" and clips_are_portrait(args.clips))))
-        ) if args.clips else None,
-        fmt=args.fmt,
+        background_clips=args.clips, cpu_filters=args.cpu_filters, style=style, fmt=args.fmt,
     )
     print(f"Wrote {output}")
     return 0

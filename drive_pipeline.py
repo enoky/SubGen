@@ -32,6 +32,7 @@ Usage (Colab, after mounting Drive):
     !python -m drive_pipeline --no-music                 # no background music
     !python -m drive_pipeline --tint-opacity 0.3         # lighter indigo tint (Shorts default to no tint)
     !python -m drive_pipeline --no-retime                # keep subtitle times as WhisperX gave them
+    !python -m drive_pipeline --position bottom          # subtitles near the bottom, long sentences split
     !python -m drive_pipeline --root /content/drive/MyDrive/subgen_shorts   # a YouTube Short
         (Shorts show short phrases; --sentences shows whole sentences)
         (portrait clips make a 1080x1920 Short automatically; --format shorts/landscape forces it)
@@ -292,8 +293,14 @@ def build_parser() -> argparse.ArgumentParser:
              "(default): portrait clips make a Short, landscape clips a regular video.",
     )
     ap.add_argument(
+        "--position", choices=srt2mp4.POSITIONS, default="center",
+        help="Where landscape subtitles go: center (default, dead centre) or bottom (near the bottom "
+             "like regular captions, with long sentences split into timed parts of up to two lines). "
+             "Shorts always use their own layout.",
+    )
+    ap.add_argument(
         "--sentences", action="store_true",
-        help="In Shorts, show whole sentences instead of short phrases.",
+        help="Show whole sentences instead of splitting them (Shorts phrases, or --position bottom parts).",
     )
     ap.add_argument(
         "--no-retime", action="store_true",
@@ -341,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     srt_name, mp4_name = f"{audio_src.stem}.srt", f"{audio_src.stem}.mp4"
     words_name, phrases_name = f"{audio_src.stem}.words.json", f"{audio_src.stem}_phrases.srt"
+    bottom_name = f"{audio_src.stem}_bottom.srt"
 
     work = args.work or default_work_dir(root)
     work.mkdir(parents=True, exist_ok=True)
@@ -438,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         if short:
             style = srt2mp4.shorts_style(style)
         video_srt = srt_path
+        bottom = not short and args.position == "bottom"
         if short and not args.sentences:
             # Shorts: a few words at a time, bigger, at the bottom. The sentence SRT stays as it is
             # (it is the one to upload as YouTube captions).
@@ -446,6 +455,14 @@ def main(argv: list[str] | None = None) -> int:
             shutil.copyfile(video_srt, out_dir / phrases_name)
             print(f"Saved {out_dir / phrases_name}", flush=True)
             style = srt2mp4.shorts_phrase_style(style)
+        elif bottom and not args.sentences:
+            # Landscape captions at the bottom: long sentences cut into timed parts of up to two lines.
+            video_srt = local_out / bottom_name
+            phrases.phrase_srt(audio, srt_path, video_srt, local_out / words_name, bottom=True)
+            shutil.copyfile(video_srt, out_dir / bottom_name)
+            print(f"Saved {out_dir / bottom_name}", flush=True)
+        if bottom:
+            style = srt2mp4.bottom_style(style)
         srt2mp4.render_video(
             srt2mp4.parse_srt(video_srt), video_audio, mp4_path, encoder=args.encoder, background_clips=clips,
             probe_cache=out_dir / ".clip_info_cache.json", cpu_filters=args.cpu_filters,
