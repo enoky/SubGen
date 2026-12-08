@@ -35,8 +35,9 @@ def test_pads_a_recording_to_the_gaps(tmp_path):
         check=True,
     )
     dst = tmp_path / "padded.wav"
-    added_start, added_end = pad_audio.pad(src, dst, start_gap=1.0, end_gap=2.0)
+    added_start, added_end, speech_start = pad_audio.pad(src, dst, start_gap=1.0, end_gap=2.0)
     assert added_start == pytest.approx(0.7, abs=0.03)
+    assert speech_start == pytest.approx(1.0, abs=0.03)
     assert added_end == pytest.approx(1.5, abs=0.03)
     duration, _ = probe_audio(dst)
     assert duration == pytest.approx(2.8 + added_start + added_end, abs=0.02)
@@ -46,7 +47,9 @@ def test_pads_a_recording_to_the_gaps(tmp_path):
 
     # Padding the padded file again adds nothing
     again = tmp_path / "again.wav"
-    assert pad_audio.pad(dst, again, start_gap=1.0, end_gap=2.0) == (0.0, 0.0)
+    padding = pad_audio.pad(dst, again, start_gap=1.0, end_gap=2.0)
+    assert (padding.added_start, padding.added_end) == (0.0, 0.0)
+    assert padding.speech_start == pytest.approx(speech_start, abs=0.001)
     assert again.read_bytes() == dst.read_bytes()
 
 

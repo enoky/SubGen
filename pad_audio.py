@@ -21,6 +21,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
 import retime
 from ffmpeg_progress import run_ffmpeg
@@ -30,6 +31,15 @@ START_GAP = 1.0  # seconds of quiet before the first word
 END_GAP = 2.0  # seconds of quiet after the last word
 EDGE = 0.01  # a pause this close to the start or end of the file touches it
 SLACK = 0.05  # a gap short by less than this is left as it is (silencedetect's edges wobble)
+
+
+class Padding(NamedTuple):
+    """What padding did to a narration: seconds of quiet added at the start and at the
+    end, and where its first word starts afterwards (the quiet it had plus the quiet
+    added), which is what lines an SRT up with it."""
+    added_start: float
+    added_end: float
+    speech_start: float
 
 
 def sample_rate(src: Path) -> int:
@@ -62,15 +72,21 @@ def padding_needed(lead: float, trail: float, start_gap: float, end_gap: float) 
     return need(start_gap, lead), need(end_gap, trail)
 
 
-def pad(src: Path, dst: Path, start_gap: float = START_GAP, end_gap: float = END_GAP) -> tuple[float, float]:
-    """Write ``src`` padded with silence to ``dst``; return the seconds added at the
-    start and at the end. The start is padded by a whole number of samples, and the
-    returned figure is exactly that, so subtitle times can be shifted to match."""
-    src, dst = Path(src), Path(dst)
+def measure(src: Path) -> tuple[float, float, float]:
+    """(quiet before the first word, quiet after the last, length) of ``src``, in seconds."""
     duration, _ = probe_audio(src)
     if not duration:
         raise RuntimeError(f"Can't read the length of {src}.")
     lead, trail = quiet_edges(retime.detect_pauses(src, duration=duration), duration)
+    return lead, trail, duration
+
+
+def pad(src: Path, dst: Path, start_gap: float = START_GAP, end_gap: float = END_GAP) -> Padding:
+    """Write ``src`` padded with silence to ``dst``. The start is padded by a whole
+    number of samples, and ``added_start`` is exactly that, so subtitle times can be
+    shifted to match."""
+    src, dst = Path(src), Path(dst)
+    lead, trail, duration = measure(src)
     add_start, add_end = padding_needed(lead, trail, start_gap, end_gap)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if add_start <= 0 and add_end <= 0:
@@ -78,7 +94,7 @@ def pad(src: Path, dst: Path, start_gap: float = START_GAP, end_gap: float = END
               flush=True)
         if src.resolve() != dst.resolve():
             shutil.copyfile(src, dst)
-        return 0.0, 0.0
+        return Padding(0.0, 0.0, lead)
     rate = sample_rate(src)
     start_samples = round(add_start * rate)
     filters = []
@@ -93,7 +109,8 @@ def pad(src: Path, dst: Path, start_gap: float = START_GAP, end_gap: float = END
          "-c:a", CODEC, str(dst)],
         duration + add_start + add_end, "    padding",
     )
-    return start_samples / rate, add_end
+    added_start = start_samples / rate
+    return Padding(added_start, add_end, lead + added_start)
 
 
 def main(argv: list[str] | None = None) -> int:

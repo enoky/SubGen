@@ -20,6 +20,8 @@ def setup(tmp_path, monkeypatch):
         dst.write_bytes(b"normalized " + raw.read_bytes())
 
     monkeypatch.setattr(dp.normalize_audio, "normalize", fake_normalize)
+    # The fake audio can't be measured; the quiet before its first word is 0.4 s
+    monkeypatch.setattr(dp.pad_audio, "measure", lambda src: (0.4, 0.2, 9.0))
     return src, out, tmp_path / "work" / "input", calls
 
 
@@ -137,23 +139,23 @@ def test_padding_is_part_of_the_normalized_narration(tmp_path, monkeypatch):
     def fake_pad(raw, dst, start_gap, end_gap):
         pads.append((start_gap, end_gap))
         dst.write_bytes(b"padded " + raw.read_bytes())
-        return 0.6, 1.8
+        return dp.pad_audio.Padding(0.6, 1.8, 1.0)
 
     monkeypatch.setattr(dp.pad_audio, "pad", fake_pad)
     got = dp.normalized_narration(src, out, work_in, -14, -1.5, 1.0, 2.0)
     assert got.read_bytes() == b"padded normalized raw audio"
-    assert pads == [(1.0, 2.0)] and dp.recorded_padding(work_in) == (0.6, 1.8)
+    assert pads == [(1.0, 2.0)] and dp.recorded_padding(work_in) == (0.6, 1.8, 1.0)
     assert not list(work_in.glob("*_unpadded*"))
 
     fresh = tmp_path / "fresh" / "input"  # a new session reuses the Drive copy and its record
     dp.normalized_narration(src, out, fresh, -14, -1.5, 1.0, 2.0)
-    assert len(calls) == 1 and dp.recorded_padding(fresh) == (0.6, 1.8)
+    assert len(calls) == 1 and dp.recorded_padding(fresh) == (0.6, 1.8, 1.0)
 
     dp.normalized_narration(src, out, work_in, -14, -1.5, 0.5, 2.0)  # another gap: made again
     assert len(calls) == 2 and pads[-1] == (0.5, 2.0)
 
-    dp.normalized_narration(src, out, work_in, -14, -1.5)  # no gaps: not padded
-    assert len(pads) == 2 and dp.recorded_padding(work_in) == (0.0, 0.0)
+    dp.normalized_narration(src, out, work_in, -14, -1.5)  # no gaps: not padded, speech start measured
+    assert len(pads) == 2 and dp.recorded_padding(work_in) == (0.0, 0.0, 0.4)
 
 
 SRT = """1
@@ -166,32 +168,55 @@ Second line.
 """
 
 
-def test_reused_srt_moves_to_the_quiet_start(tmp_path):
+def reused_project(tmp_path):
     out, local = tmp_path / "output", tmp_path / "work"
     out.mkdir(), local.mkdir()
     (out / "narration.srt").write_text(SRT, encoding="utf-8")
     shutil.copyfile(out / "narration.srt", local / "narration.srt")
     (local / "narration.words.json").write_text('[["First", 0.3, 0.8], ["line", null, null]]', encoding="utf-8")
+    return out, local
 
-    # An SRT with no record was transcribed before the padding: it moves by all of it
-    assert dp.srt_start_pad(out) == 0.0
-    assert dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", 0.75) == 0.75
+
+def starts(out):
+    return [s.start.total_seconds() for s in srt.parse((out / "narration.srt").read_text(encoding="utf-8"))]
+
+
+def test_reused_srt_moves_to_the_quiet_start(tmp_path):
+    out, local = reused_project(tmp_path)
+    move = lambda padding: dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", padding)
+
+    # An SRT with no record was transcribed from the unpadded take: it moves by the quiet added
+    assert dp.srt_speech_start(out) is None
+    assert move(dp.pad_audio.Padding(0.75, 1.8, 1.0)) == 0.75
     subs = list(srt.parse((out / "narration.srt").read_text(encoding="utf-8")))
     assert [s.start.total_seconds() for s in subs] == [1.0, 3.25]
     assert [s.end.total_seconds() for s in subs] == [2.75, 4.75]
     assert (out / "narration.srt.bak").read_text(encoding="utf-8") == SRT
     words = json.loads((out / "narration.words.json").read_text(encoding="utf-8"))
     assert words == [["First", 1.05, 1.55], ["line", None, None]]
-    assert dp.srt_start_pad(out) == 0.75
+    assert dp.srt_speech_start(out) == 1.0
 
-    # Same quiet start again: nothing moves
-    assert dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", 0.75) == 0.0
+    # Speech starts where it did: nothing moves
+    assert move(dp.pad_audio.Padding(0.75, 1.8, 1.0)) == 0.0
 
-    # A shorter quiet start moves it back, never before 0:00
-    assert dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", 0.0) == -0.75
-    subs = list(srt.parse((out / "narration.srt").read_text(encoding="utf-8")))
-    assert subs[0].start.total_seconds() == 0.25
+    # Padding turned off: the speech starts 0.75 s earlier again, never before 0:00
+    assert move(dp.pad_audio.Padding(0.0, 0.0, 0.25)) == -0.75
+    assert starts(out)[0] == 0.25
     assert (out / "narration.srt.bak").read_text(encoding="utf-8") == SRT  # the original is kept
+
+
+def test_another_take_moves_by_where_its_speech_starts(tmp_path):
+    out, local = reused_project(tmp_path)
+    move = lambda padding: dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", padding)
+    dp.save_srt_speech_start(out, 1.0)  # transcribed from 0.5 s of room tone plus 0.5 s added
+
+    # A take with 0.2 s of room tone gets 0.8 s added: its speech still starts at 1.0 s
+    assert move(dp.pad_audio.Padding(0.8, 1.8, 1.0)) == 0.0
+    assert starts(out) == [0.25, 2.5]
+
+    # A take with 3 s of room tone gets nothing added, and its speech starts 2 s later
+    assert move(dp.pad_audio.Padding(0.0, 0.0, 3.0)) == 2.0
+    assert starts(out) == [2.25, 4.5]
 
 
 def test_gap_options():

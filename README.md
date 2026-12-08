@@ -124,8 +124,9 @@ more. The padding is added before transcription, so the SRT, the word timings, t
 music and the video all follow it, and the video runs on over the clips for the quiet
 at the end (the music fades out over it).
 
-An SRT kept from before the padding, or made with other gaps, is moved to match when
-it is reused (`--reuse-srt`); the original is kept once as `narration.srt.bak`. If you
+When an SRT is reused (`--reuse-srt`), it is moved to wherever the first word now
+starts: with other gaps, with another take that has more or less room tone, or for an
+SRT from before the padding. The original is kept once as `narration.srt.bak`. If you
 make the clips with SRT2VID, set its "quiet after the last line" to the same end gap:
 its first clip already covers the quiet start, and a clip that runs over the end is
 cut at the end of the audio.
