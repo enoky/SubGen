@@ -57,6 +57,12 @@ def test_only_the_newest_take_of_each_clip(tmp_path, capsys):
     kept, skipped = s.newest_takes([tmp_path / "clip0020_seed1.mp4", tmp_path / "clip0020_seed2.mp4"])
     assert [p.name for p in kept] == ["clip0020_seed2.mp4"]
 
+    # Clip names match exactly: Scene and scene can be two clips on a case-sensitive disk
+    make("Scene_seed1.mp4", 100)
+    make("scene_seed2.mp4", 200)
+    kept, skipped = s.newest_takes([tmp_path / "Scene_seed1.mp4", tmp_path / "scene_seed2.mp4"])
+    assert skipped == []
+
     # A list of files is kept as given
     given = [tmp_path / "clip0001_seed111.mp4", tmp_path / "clip0001_seed222.mp4"]
     assert s.find_clips(given) == given

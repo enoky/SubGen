@@ -337,14 +337,14 @@ def newest_takes(paths: Sequence[Path]) -> tuple[list[Path], list[Path]]:
         m = TAKE_NAME.match(p.stem)
         if not m:
             continue
-        key = m["clip"].lower()
+        key = m["clip"]  # exact: Scene and scene may be two clips on a case-sensitive disk
         best = newest.get(key)
         if best is None or (p.stat().st_mtime_ns, natural_key(p)) > (best.stat().st_mtime_ns, natural_key(best)):
             newest[key] = p
     kept, skipped = [], []
     for p in paths:
         m = TAKE_NAME.match(p.stem)
-        (kept if not m or newest[m["clip"].lower()] == p else skipped).append(p)
+        (kept if not m or newest[m["clip"]] == p else skipped).append(p)
     return kept, skipped
 
 
