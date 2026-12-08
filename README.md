@@ -132,6 +132,12 @@ the original once as `narration.srt.bak`.
   4:2:0 video and the GPU decoder), then scaled. Their audio is dropped.
 - The output uses the clips' frame rate. If the clips are shorter than the narration,
   the last frame is held; if longer, they are cut to the narration's length.
+- Of several takes of one clip, only the newest is used. Takes are files named
+  `<clip>_seed<seed>.mp4` (with WanGP's `(2)` for a taken name), as SRT2VID's queues
+  and storyboards name them: with `clip0001_seed111.mp4` and a later
+  `clip0001_seed222.mp4`, only the later one goes into the video, and the older ones
+  are listed in the log. Other names are all used. To use an older take, delete or
+  move the newer one.
 - Thousands of clips are fine: they are checked in parallel and read through a single
   ffmpeg input. Any clip whose format differs from the rest (size, frame rate, codec) is
   re-encoded to match first, so the join stays seamless and on the GPU.
