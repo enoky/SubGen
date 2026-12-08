@@ -10,7 +10,8 @@ Expected layout under ``--root`` (Colab: /content/drive/MyDrive/subgen):
     output/             narration.srt, narration.mp4 and narration_norm.wav are written here
 
 The narration is first loudness-normalized for YouTube (-14 LUFS, -1.5 dBTP,
-48 kHz); the normalized audio is what gets transcribed and put in the video.
+48 kHz) and padded to a quiet start and end (--start-gap, --end-gap); that audio
+is what gets transcribed and put in the video.
 The result is reused on later runs while narration.wav and the loudness settings
 are unchanged (checked against output/.narration_norm.json).
 
@@ -53,10 +54,12 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
 
+import srt
 from tqdm import tqdm
 
 import background_music
 import normalize_audio
+import pad_audio
 import phrases
 import retime
 import srt2mp4
@@ -109,25 +112,31 @@ NORM_META = ".narration_norm.json"
 
 
 def normalized_narration(
-    audio_src: Path, out_dir: Path, work_in: Path, lufs: float, true_peak: float
+    audio_src: Path, out_dir: Path, work_in: Path, lufs: float, true_peak: float,
+    start_gap: float = 0.0, end_gap: float = 0.0,
 ) -> Path:
     """Loudness-normalized copy of ``audio_src`` on local disk.
 
     Normalizing a long narration takes minutes, so the result is reused while the
     source file (name, size, modification time) and the settings are unchanged:
     first from local disk (same Colab session), then from the copy saved on Drive.
-    Each copy has a small JSON file next to it describing what it was made from."""
+    Each copy has a small JSON file next to it describing what it was made from, and
+    how much quiet was added at each end (see ``recorded_padding``).
+
+    With ``start_gap`` / ``end_gap``, the result is also padded so it has at least that
+    much quiet before the first word and after the last (pad_audio)."""
     st = audio_src.stat()
     key = {"source": audio_src.name, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
            "lufs": lufs, "true_peak": true_peak, "sample_rate": normalize_audio.SAMPLE_RATE,
-           "codec": normalize_audio.CODEC}
+           "codec": normalize_audio.CODEC, "start_gap": start_gap, "end_gap": end_gap}
     name = f"{audio_src.stem}{normalize_audio.SUFFIX}.wav"
     local, local_meta = work_in / name, work_in / NORM_META
     saved, saved_meta = out_dir / name, out_dir / NORM_META
 
     def matches(meta: Path, wav: Path) -> bool:
         try:
-            return wav.is_file() and json.loads(meta.read_text(encoding="utf-8")) == key
+            recorded = json.loads(meta.read_text(encoding="utf-8"))
+            return wav.is_file() and all(recorded.get(k) == v for k, v in key.items())
         except (OSError, ValueError):
             return False
 
@@ -139,7 +148,7 @@ def normalized_narration(
         print(f"Reusing normalized narration {saved} (narration.wav unchanged)", flush=True)
         local_meta.unlink(missing_ok=True)
         shutil.copyfile(saved, local)
-        local_meta.write_text(json.dumps(key), encoding="utf-8")
+        shutil.copyfile(saved_meta, local_meta)
         return local
 
     print(f"Copying narration from {audio_src.parent}", flush=True)
@@ -147,12 +156,100 @@ def normalized_narration(
     print(f"Normalizing narration to {lufs:g} LUFS, {true_peak:g} dBTP", flush=True)
     local_meta.unlink(missing_ok=True)
     saved_meta.unlink(missing_ok=True)
-    normalize_audio.normalize(raw, local, lufs, true_peak)
-    local_meta.write_text(json.dumps(key), encoding="utf-8")
+    added = (0.0, 0.0)
+    if start_gap > 0 or end_gap > 0:
+        unpadded = work_in / f"{audio_src.stem}_unpadded{normalize_audio.SUFFIX}.wav"
+        normalize_audio.normalize(raw, unpadded, lufs, true_peak)
+        print("Giving the narration a quiet start and end", flush=True)
+        added = pad_audio.pad(unpadded, local, start_gap, end_gap)
+        unpadded.unlink(missing_ok=True)
+    else:
+        normalize_audio.normalize(raw, local, lufs, true_peak)
+    meta = json.dumps({**key, "added_start": added[0], "added_end": added[1]})
+    local_meta.write_text(meta, encoding="utf-8")
     shutil.copyfile(local, saved)
-    saved_meta.write_text(json.dumps(key), encoding="utf-8")  # written last: marks the Drive copy complete
+    saved_meta.write_text(meta, encoding="utf-8")  # written last: marks the Drive copy complete
     print(f"Saved {saved}", flush=True)
     return local
+
+
+def recorded_padding(work_in: Path) -> tuple[float, float]:
+    """Seconds of quiet ``normalized_narration`` added at the start and at the end."""
+    try:
+        meta = json.loads((work_in / NORM_META).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0.0, 0.0
+    return float(meta.get("added_start", 0.0)), float(meta.get("added_end", 0.0))
+
+
+def padded_narration(raw: Path, work_in: Path, start_gap: float, end_gap: float) -> tuple[Path, float]:
+    """``raw`` (not normalized) padded with quiet at both ends; returns the padded file
+    and the seconds added at the start. Padding is quick, so it isn't cached."""
+    if start_gap <= 0 and end_gap <= 0:
+        return raw, 0.0
+    print("Giving the narration a quiet start and end", flush=True)
+    out = work_in / f"{raw.stem}_padded.wav"
+    added_start, _ = pad_audio.pad(raw, out, start_gap, end_gap)
+    return out, added_start
+
+
+SRT_META = ".narration_srt.json"
+
+
+def srt_start_pad(out_dir: Path) -> float:
+    """Seconds of quiet that had been added to the start of the narration when the
+    output SRT was transcribed. An SRT with no record predates the padding: 0."""
+    try:
+        return float(json.loads((out_dir / SRT_META).read_text(encoding="utf-8")).get("start_pad", 0.0))
+    except (OSError, ValueError):
+        return 0.0
+
+
+def save_srt_start_pad(out_dir: Path, start_pad: float) -> None:
+    (out_dir / SRT_META).write_text(json.dumps({"start_pad": start_pad}), encoding="utf-8")
+
+
+def shift_srt(path: Path, seconds: float) -> None:
+    """Move every subtitle in ``path`` by ``seconds`` (never before 0:00)."""
+    def move(t: srt.timedelta) -> srt.timedelta:
+        return srt.timedelta(milliseconds=max(0, round((t.total_seconds() + seconds) * 1000)))
+
+    subs = list(srt.parse(path.read_text(encoding="utf-8-sig")))
+    for sub in subs:
+        sub.start, sub.end = move(sub.start), move(sub.end)
+    path.write_text(srt.compose(subs, reindex=False), encoding="utf-8")
+
+
+def shift_words(path: Path, seconds: float) -> None:
+    """Move the word timings saved next to an SRT by ``seconds`` (missing times stay missing)."""
+    def move(t: float | None) -> float | None:
+        return None if t is None else max(0.0, round(t + seconds, 3))
+
+    words = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps([[w, move(s), move(e)] for w, s, e in words]), encoding="utf-8")
+
+
+def match_srt_to_padding(out_dir: Path, local_out: Path, srt_name: str, words_name: str,
+                         start_pad: float) -> float:
+    """Move a reused SRT (and its word timings) to the narration's quiet start, when it
+    was transcribed with a different one or before there was one. Works on the local
+    copies in ``local_out`` and saves them back to ``out_dir``, keeping the original SRT
+    once as ``.bak``. Returns the seconds moved."""
+    shift = start_pad - srt_start_pad(out_dir)
+    if abs(shift) <= 0.0005:
+        return 0.0
+    print(f"Moving the subtitles {shift:+.3f} s to match the narration's quiet start", flush=True)
+    existing = out_dir / srt_name
+    backup = existing.with_name(existing.name + ".bak")
+    if not backup.exists():
+        shutil.copyfile(existing, backup)
+    shift_srt(local_out / srt_name, shift)
+    shutil.copyfile(local_out / srt_name, existing)
+    if (local_out / words_name).is_file():
+        shift_words(local_out / words_name, shift)
+        shutil.copyfile(local_out / words_name, out_dir / words_name)
+    save_srt_start_pad(out_dir, start_pad)
+    return shift
 
 
 MIX_META = ".narration_mix.json"
@@ -312,6 +409,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--retime-tail", type=float, default=retime.TAIL,
                     help=f"Seconds a subtitle stays after its speech (default {retime.TAIL:g}).")
     ap.add_argument(
+        "--start-gap", type=float, default=pad_audio.START_GAP,
+        help=f"Seconds of quiet before the first word (default {pad_audio.START_GAP:g}). Quiet the recording "
+             "already has counts; 0 adds none.",
+    )
+    ap.add_argument(
+        "--end-gap", type=float, default=pad_audio.END_GAP,
+        help=f"Seconds of quiet after the last word, before the video ends (default {pad_audio.END_GAP:g}). "
+             "Quiet the recording already has counts; 0 adds none.",
+    )
+    ap.add_argument(
         "--lufs", type=float, default=normalize_audio.TARGET_I,
         help=f"Narration loudness target in LUFS (default {normalize_audio.TARGET_I:g}, YouTube's reference).",
     )
@@ -361,11 +468,17 @@ def main(argv: list[str] | None = None) -> int:
     local_out = work / "output"
     local_out.mkdir(parents=True, exist_ok=True)
 
+    start_gap, end_gap = max(0.0, args.start_gap), max(0.0, args.end_gap)
+    start_pad = 0.0  # seconds of quiet added before the narration's first word
     if args.benchmark or args.check_routes or args.no_normalize:
         print(f"Copying narration from {root} to {work}", flush=True)
         audio = copy_in(audio_src, work / "input")
+        if args.no_normalize and not (args.benchmark or args.check_routes):
+            audio, start_pad = padded_narration(audio, work / "input", start_gap, end_gap)
     else:
-        audio = normalized_narration(audio_src, out_dir, work / "input", args.lufs, args.true_peak)
+        audio = normalized_narration(audio_src, out_dir, work / "input", args.lufs, args.true_peak,
+                                     start_gap, end_gap)
+        start_pad = recorded_padding(work / "input")[0]
     if args.benchmark:
         srt2mp4.benchmark_routes(
             clips_src, audio, work, probe_cache=out_dir / ".clip_info_cache.json",
@@ -392,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
         (local_out / words_name).unlink(missing_ok=True)
         if (out_dir / words_name).is_file():  # word timings from the original transcription
             shutil.copyfile(out_dir / words_name, local_out / words_name)
+        match_srt_to_padding(out_dir, local_out, srt_name, words_name, start_pad)
         if not args.no_retime:
             backup = existing.with_name(existing.name + ".bak")
             if not backup.exists():
@@ -413,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
         subgen.main(cmd)
         subgen.free_torch_memory()
         shutil.copyfile(srt_path, out_dir / srt_name)
+        save_srt_start_pad(out_dir, start_pad)
         print(f"Saved {out_dir / srt_name}", flush=True)
         if (local_out / words_name).is_file():
             shutil.copyfile(local_out / words_name, out_dir / words_name)

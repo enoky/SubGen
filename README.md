@@ -3,7 +3,8 @@
 SubGen turns a narration and a folder of video clips into a subtitled YouTube video
 (1920x1080, or a 1080x1920 Short). One command, `drive_pipeline`, does the whole job:
 
-1. loudness-normalizes the narration for YouTube (-14 LUFS);
+1. loudness-normalizes the narration for YouTube (-14 LUFS) and gives it a quiet start
+   and end (1 s before the first word, 2 s after the last);
 2. transcribes it with WhisperX and groups the aligned words into sentence-level
    subtitles (spaCy), optionally using your original script for the exact wording;
 3. snaps each subtitle to where its speech starts and stops;
@@ -74,6 +75,7 @@ options (`--help` lists them all):
 --format shorts       force a 1080x1920 Short (portrait clips make one automatically)
 --model large-v3-turbo  any option the pipeline doesn't know is passed to subgen
 --no-music, --music-level -24, --tint-opacity 0.3, --no-normalize, --lufs -16
+--start-gap 1.5, --end-gap 3   quiet before the first word / after the last (0 adds none)
 --check-routes        just check which GPU video route works here (~1 min)
 --benchmark           time each video route and the clip read speed
 ```
@@ -111,6 +113,22 @@ normalized audio is what gets transcribed and put in the video, and it is saved 
 `output/narration_norm.wav`. Later runs reuse it while `narration.wav` and the loudness
 settings are unchanged. Change the target with `--lufs` / `--true-peak`, or skip this
 step with `--no-normalize`.
+
+### Quiet start and end
+
+A video that starts on the first word, or stops on the last, feels abrupt. So the
+narration is padded with silence until it has at least 1 s of quiet before the first
+word and 2 s after the last (`--start-gap`, `--end-gap`; 0 adds none). Quiet already
+in the recording counts: a narration that starts after 0.4 s of room tone gets 0.6 s
+more. The padding is added before transcription, so the SRT, the word timings, the
+music and the video all follow it, and the video runs on over the clips for the quiet
+at the end (the music fades out over it).
+
+An SRT kept from before the padding, or made with other gaps, is moved to match when
+it is reused (`--reuse-srt`); the original is kept once as `narration.srt.bak`. If you
+make the clips with SRT2VID, set its "quiet after the last line" to the same end gap:
+its first clip already covers the quiet start, and a clip that runs over the end is
+cut at the end of the audio.
 
 ### Subtitle timing
 
@@ -204,6 +222,7 @@ uv run python -m phrases narration.wav narration.srt                        # Sh
 uv run python -m phrases narration.wav narration.srt --bottom               # two-line bottom parts
 uv run python -m srt2mp4 narration.srt narration.wav out.mp4 --clips clips  # render a video
 uv run python -m normalize_audio narration.wav                              # writes narration_norm.wav
+uv run python -m pad_audio narration_norm.wav padded.wav --start-gap 1 --end-gap 2  # quiet start and end
 uv run python -m background_music narration_norm.wav music.m4a mix.wav --level -20 --fade 8
 ```
 

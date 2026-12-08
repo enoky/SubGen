@@ -165,6 +165,8 @@ DEFAULTS: dict = {
     "normalize": True,
     "lufs": -14.0,
     "true_peak": -1.5,
+    "start_gap": 1.0,
+    "end_gap": 2.0,
     "music_on": True,
     "music": "528Hz_ambient.m4a",
     "music_level": -20.0,
@@ -185,7 +187,8 @@ DEFAULTS: dict = {
 def _pipeline_defaults() -> None:
     """Take numeric defaults from drive_pipeline's parser so the form matches the CLI."""
     for action in drive_pipeline.build_parser()._actions:
-        if action.dest in ("music_level", "lufs", "true_peak", "retime_lead", "retime_tail") \
+        if action.dest in ("music_level", "lufs", "true_peak", "retime_lead", "retime_tail",
+                           "start_gap", "end_gap") \
                 and isinstance(action.default, (int, float)):
             DEFAULTS[action.dest] = float(action.default)
 
@@ -252,7 +255,8 @@ def build_command(s: dict) -> list[str]:
                       ("true_peak", "--true-peak"), ("music_level", "--music-level"),
                       ("music_fade", "--music-fade"), ("music_fade_in", "--music-fade-in"),
                       ("music_offset", "--music-offset"), ("retime_lead", "--retime-lead"),
-                      ("retime_tail", "--retime-tail")):
+                      ("retime_tail", "--retime-tail"), ("start_gap", "--start-gap"),
+                      ("end_gap", "--end-gap")):
         v = s[key]
         if v is not None and v != DEFAULTS[key]:
             cmd += [flag, f"{float(v):g}"]
@@ -421,6 +425,11 @@ def main_page() -> None:
                 with ui.row().classes("gap-3").bind_visibility_from(s, "normalize"):
                     _num("LUFS", s, "lufs", step=0.5)
                     _num("True peak (dBTP)", s, "true_peak", step=0.1)
+                with ui.row().classes("gap-3"):
+                    _num("Quiet at start (s)", s, "start_gap", step=0.5,
+                         hint="Quiet before the first word; quiet already in the recording counts")
+                    _num("Quiet at end (s)", s, "end_gap", step=0.5,
+                         hint="Quiet after the last word before the video ends")
                 ui.switch("Background music").bind_value(s, "music_on")
                 with ui.column().classes("w-full gap-1").bind_visibility_from(s, "music_on"):
                     ui.input("Music file").bind_value(s, "music").props("dense").classes("w-full")

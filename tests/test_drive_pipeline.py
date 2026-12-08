@@ -1,4 +1,8 @@
+import json
 import os
+import shutil
+
+import srt
 
 import drive_pipeline as dp
 
@@ -124,3 +128,74 @@ def test_music_found_in_the_main_folder_next_to_a_shorts_folder(tmp_path):
 def test_position_option():
     assert dp.build_parser().parse_args([]).position == "center"
     assert dp.build_parser().parse_args(["--position", "bottom"]).position == "bottom"
+
+
+def test_padding_is_part_of_the_normalized_narration(tmp_path, monkeypatch):
+    src, out, work_in, calls = setup(tmp_path, monkeypatch)
+    pads = []
+
+    def fake_pad(raw, dst, start_gap, end_gap):
+        pads.append((start_gap, end_gap))
+        dst.write_bytes(b"padded " + raw.read_bytes())
+        return 0.6, 1.8
+
+    monkeypatch.setattr(dp.pad_audio, "pad", fake_pad)
+    got = dp.normalized_narration(src, out, work_in, -14, -1.5, 1.0, 2.0)
+    assert got.read_bytes() == b"padded normalized raw audio"
+    assert pads == [(1.0, 2.0)] and dp.recorded_padding(work_in) == (0.6, 1.8)
+    assert not list(work_in.glob("*_unpadded*"))
+
+    fresh = tmp_path / "fresh" / "input"  # a new session reuses the Drive copy and its record
+    dp.normalized_narration(src, out, fresh, -14, -1.5, 1.0, 2.0)
+    assert len(calls) == 1 and dp.recorded_padding(fresh) == (0.6, 1.8)
+
+    dp.normalized_narration(src, out, work_in, -14, -1.5, 0.5, 2.0)  # another gap: made again
+    assert len(calls) == 2 and pads[-1] == (0.5, 2.0)
+
+    dp.normalized_narration(src, out, work_in, -14, -1.5)  # no gaps: not padded
+    assert len(pads) == 2 and dp.recorded_padding(work_in) == (0.0, 0.0)
+
+
+SRT = """1
+00:00:00,250 --> 00:00:02,000
+First line.
+
+2
+00:00:02,500 --> 00:00:04,000
+Second line.
+"""
+
+
+def test_reused_srt_moves_to_the_quiet_start(tmp_path):
+    out, local = tmp_path / "output", tmp_path / "work"
+    out.mkdir(), local.mkdir()
+    (out / "narration.srt").write_text(SRT, encoding="utf-8")
+    shutil.copyfile(out / "narration.srt", local / "narration.srt")
+    (local / "narration.words.json").write_text('[["First", 0.3, 0.8], ["line", null, null]]', encoding="utf-8")
+
+    # An SRT with no record was transcribed before the padding: it moves by all of it
+    assert dp.srt_start_pad(out) == 0.0
+    assert dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", 0.75) == 0.75
+    subs = list(srt.parse((out / "narration.srt").read_text(encoding="utf-8")))
+    assert [s.start.total_seconds() for s in subs] == [1.0, 3.25]
+    assert [s.end.total_seconds() for s in subs] == [2.75, 4.75]
+    assert (out / "narration.srt.bak").read_text(encoding="utf-8") == SRT
+    words = json.loads((out / "narration.words.json").read_text(encoding="utf-8"))
+    assert words == [["First", 1.05, 1.55], ["line", None, None]]
+    assert dp.srt_start_pad(out) == 0.75
+
+    # Same quiet start again: nothing moves
+    assert dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", 0.75) == 0.0
+
+    # A shorter quiet start moves it back, never before 0:00
+    assert dp.match_srt_to_padding(out, local, "narration.srt", "narration.words.json", 0.0) == -0.75
+    subs = list(srt.parse((out / "narration.srt").read_text(encoding="utf-8")))
+    assert subs[0].start.total_seconds() == 0.25
+    assert (out / "narration.srt.bak").read_text(encoding="utf-8") == SRT  # the original is kept
+
+
+def test_gap_options():
+    args, _ = dp.build_parser().parse_known_args([])
+    assert (args.start_gap, args.end_gap) == (dp.pad_audio.START_GAP, dp.pad_audio.END_GAP)
+    args, _ = dp.build_parser().parse_known_args(["--start-gap", "0", "--end-gap", "3"])
+    assert (args.start_gap, args.end_gap) == (0.0, 3.0)
