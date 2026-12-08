@@ -1,3 +1,4 @@
+import os
 from fractions import Fraction
 from pathlib import Path
 
@@ -24,6 +25,47 @@ def test_natural_sort(tmp_path):
     for name in ["clip10.mp4", "clip2.mp4", "Clip1.mp4", "notes.txt", "clip3.MP4"]:
         (tmp_path / name).write_bytes(b"")
     assert [p.name for p in s.find_clips(tmp_path)] == ["Clip1.mp4", "clip2.mp4", "clip3.MP4", "clip10.mp4"]
+
+
+def test_only_the_newest_take_of_each_clip(tmp_path, capsys):
+    def make(name, mtime):
+        (tmp_path / name).write_bytes(b"")
+        os.utime(tmp_path / name, (mtime, mtime))
+
+    make("clip0001_seed111.mp4", 100)
+    make("clip0001_seed222.mp4", 300)  # clip 1 made again: this take wins
+    make("clip0002_seed333.mp4", 200)
+    make("clip0002_seed333(2).mp4", 150)  # WanGP's (2) for a taken name, older here
+    make("clip0010_seed444.mp4", 100)
+    make("clip0010_seed555.mp4", 50)
+    make("intro.mp4", 10)  # not named as a take: always kept
+    make("2026-12-08-10h20m30s_seed777_a misty lake.mp4", 20)  # WanGP's own name: kept
+    names = [p.name for p in s.find_clips(tmp_path)]
+    assert names == [
+        "2026-12-08-10h20m30s_seed777_a misty lake.mp4",
+        "clip0001_seed222.mp4",
+        "clip0002_seed333.mp4",
+        "clip0010_seed444.mp4",
+        "intro.mp4",
+    ]
+    out = capsys.readouterr().out
+    assert "skipping 3 older take(s)" in out and "clip0001_seed111.mp4" in out
+
+    # Same time: the later name wins, so the choice never depends on listing order
+    make("clip0020_seed1.mp4", 500)
+    make("clip0020_seed2.mp4", 500)
+    kept, skipped = s.newest_takes([tmp_path / "clip0020_seed1.mp4", tmp_path / "clip0020_seed2.mp4"])
+    assert [p.name for p in kept] == ["clip0020_seed2.mp4"]
+
+    # Clip names match exactly: Scene and scene can be two clips on a case-sensitive disk
+    make("Scene_seed1.mp4", 100)
+    make("scene_seed2.mp4", 200)
+    kept, skipped = s.newest_takes([tmp_path / "Scene_seed1.mp4", tmp_path / "scene_seed2.mp4"])
+    assert skipped == []
+
+    # A list of files is kept as given
+    given = [tmp_path / "clip0001_seed111.mp4", tmp_path / "clip0001_seed222.mp4"]
+    assert s.find_clips(given) == given
 
 
 def test_find_clips_empty_dir(tmp_path):

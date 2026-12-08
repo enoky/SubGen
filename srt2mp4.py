@@ -323,12 +323,42 @@ def natural_key(path: Path) -> list[int | str]:
     return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", path.name)]
 
 
+# A take of a clip, named <clip>_seed<seed> by SRT2VID's queue and storyboard (clip0001_seed123456789),
+# maybe with the (2) WanGP adds when the name is taken.
+TAKE_NAME = re.compile(r"^(?P<clip>.+?)_seed\d+(?:\(\d+\))?$", re.IGNORECASE)
+
+
+def newest_takes(paths: Sequence[Path]) -> tuple[list[Path], list[Path]]:
+    """(kept, skipped): of several takes of one clip, only the newest (by modification
+    time) is kept, as the clip made again replaces the one before. Files not named as
+    takes are all kept. The kept files stay in the order given."""
+    newest: dict[str, Path] = {}
+    for p in paths:
+        m = TAKE_NAME.match(p.stem)
+        if not m:
+            continue
+        key = m["clip"]  # exact: Scene and scene may be two clips on a case-sensitive disk
+        best = newest.get(key)
+        if best is None or (p.stat().st_mtime_ns, natural_key(p)) > (best.stat().st_mtime_ns, natural_key(best)):
+            newest[key] = p
+    kept, skipped = [], []
+    for p in paths:
+        m = TAKE_NAME.match(p.stem)
+        (kept if not m or newest[m["clip"]] == p else skipped).append(p)
+    return kept, skipped
+
+
 def find_clips(clips: Path | Sequence[Path]) -> list[Path]:
-    """A directory becomes its ``*.mp4`` files in natural order; a list is kept as given."""
+    """A directory becomes its ``*.mp4`` files in natural order, with only the newest
+    take of each clip (``newest_takes``); a list is kept as given."""
     if isinstance(clips, (str, Path)):
         clips = Path(clips)
         if clips.is_dir():
             found = sorted((p for p in clips.iterdir() if p.is_file() and p.suffix.lower() == ".mp4"), key=natural_key)
+            found, skipped = newest_takes(found)
+            if skipped:
+                names = ", ".join(p.name for p in skipped[:5]) + (f" and {len(skipped) - 5} more" if len(skipped) > 5 else "")
+                print(f"Using the newest take of each clip; skipping {len(skipped)} older take(s): {names}", flush=True)
         else:
             found = [clips]
     else:
