@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import json
 import os
 import re
 import secrets
@@ -158,6 +159,7 @@ DEFAULTS: dict = {
     "encoder": "auto",
     "position": "center",
     "sentences": False,
+    "review": False,
     "clips_mode": "auto",
     "cpu_filters": False,
     "tint": "#1E1248",
@@ -204,8 +206,54 @@ def settings() -> dict:
     return store
 
 
+# Project settings (subgen.json) by their option name, and the form field each one fills. The three
+# switches named "no-..." are form switches that are on by default.
+FORM_FIELDS = {
+    "format": "fmt", "position": "position", "sentences": "sentences", "tint": "tint",
+    "tint-opacity": "tint_opacity", "music": "music", "no-music": "music_on",
+    "music-level": "music_level", "music-fade": "music_fade", "music-fade-in": "music_fade_in",
+    "music-offset": "music_offset", "start-gap": "start_gap", "end-gap": "end_gap", "lufs": "lufs",
+    "true-peak": "true_peak", "no-normalize": "normalize", "no-retime": "retime",
+    "retime-lead": "retime_lead", "retime-tail": "retime_tail",
+    "audio": "audio", "clips": "clips", "script": "script", "output": "output",
+}
+NEGATED = {"no-music", "no-normalize", "no-retime"}
+
+
+def load_project_settings(s: dict) -> Path | None:
+    """Fill the form from the project's subgen.json, if it has one: every field the file can set
+    goes back to its default first, so the form shows exactly the project's settings."""
+    if not s["root"].strip():
+        return None
+    root = Path(s["root"].strip()).expanduser()
+    path = drive_pipeline.find_project_settings(root) if root.is_dir() else None
+    if path is None:
+        return None
+    argv = drive_pipeline.project_settings_argv(path, drive_pipeline.build_parser())
+    values = drive_pipeline.project_settings_from_args(argv)
+    for name, key in FORM_FIELDS.items():
+        s[key] = DEFAULTS[key]
+    for name, value in values.items():
+        key = FORM_FIELDS[name]
+        s[key] = (not value) if name in NEGATED else value
+    return path
+
+
+def save_project_settings(s: dict) -> Path:
+    """Write the form's project settings (those not at their default) to subgen.json in the project."""
+    root = Path(s["root"].strip()).expanduser()
+    if not s["root"].strip() or not root.is_dir():
+        raise ValueError("Choose an existing project folder first.")
+    values = drive_pipeline.project_settings_from_args(build_command(s)[4:])
+    path = root / drive_pipeline.SETTINGS_FILE
+    path.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def build_command(s: dict) -> list[str]:
-    cmd = [sys.executable, "-u", "-m", "drive_pipeline"]
+    # The form already holds the project's subgen.json (it is loaded when the folder is chosen),
+    # so the file must not override what the form says.
+    cmd = [sys.executable, "-u", "-m", "drive_pipeline", "--no-project-settings"]
     if s["root"].strip():
         cmd += ["--root", s["root"].strip()]
     for key, flag in (("audio", "--audio"), ("clips", "--clips"), ("script", "--script"),
@@ -233,6 +281,8 @@ def build_command(s: dict) -> list[str]:
         cmd += ["--position", s["position"]]
     if s["sentences"]:
         cmd.append("--sentences")
+    if s["review"] and mode in ("full", "reuse_srt"):
+        cmd.append("--review")
     if s["clips_mode"] == "copy":
         cmd.append("--copy-clips")
     elif s["clips_mode"] == "stream":
@@ -287,6 +337,7 @@ def project_check(root: str, s: dict) -> list[tuple[bool, str]]:
         ((r / s["script"]).is_file(), s["script"] + " (optional)"),
         (music is not None, "music (optional)"),
         ((r / s["output"] / f"{Path(s['audio']).stem}.srt").is_file(), "existing SRT"),
+        (drive_pipeline.find_project_settings(r) is not None, f"{drive_pipeline.SETTINGS_FILE} (optional)"),
     ]
 
 
@@ -387,9 +438,32 @@ def main_page() -> None:
                             ui.chip(text, icon="check" if ok else "close",
                                     color="positive" if ok else "grey-6").props("dense outline")
 
-                root_in.on("blur", refresh_chips)
-                root_in.on("keydown.enter", refresh_chips)
+                def project_chosen() -> None:
+                    try:
+                        loaded = load_project_settings(s)
+                    except SystemExit as error:  # an unreadable subgen.json
+                        ui.notify(str(error), type="negative", multi_line=True)
+                        loaded = None
+                    if loaded is not None:
+                        ui.notify(f"Settings loaded from {loaded}")
+                    refresh_chips()
+
+                def save_settings() -> None:
+                    try:
+                        path = save_project_settings(s)
+                    except (ValueError, OSError) as error:
+                        ui.notify(str(error), type="negative")
+                        return
+                    ui.notify(f"Saved {path}")
+                    refresh_chips()
+
+                root_in.on("blur", project_chosen)
+                root_in.on("keydown.enter", project_chosen)
                 refresh_chips()
+                ui.button("Save as project settings", icon="save", on_click=save_settings) \
+                    .props("flat dense").tooltip(
+                        f"Writes the video and audio options that differ from the defaults to "
+                        f"{drive_pipeline.SETTINGS_FILE} in the project folder; choosing the folder loads them again")
                 ui.select(MODES, label="What to run").bind_value(s, "mode").props("dense").classes("w-full")
 
             with ui.expansion("Transcription", icon="record_voice_over", value=True) \
@@ -412,6 +486,9 @@ def main_page() -> None:
                 ui.select({"center": "Centre", "bottom": "Bottom (split long sentences)"},
                           label="Subtitle position (landscape)").bind_value(s, "position")                     .props("dense").classes("w-full")                     .tooltip("Shorts always put short phrases near the bottom")
                 ui.switch("Whole sentences (don't split into phrases / parts)").bind_value(s, "sentences")
+                ui.switch("Review copy: clip names in the corner").bind_value(s, "review").tooltip(
+                    "Writes output/narration_review.mp4 with each clip's name (clip0037) while it is on screen, "
+                    "to type into the runner's \"Make these again\"")
                 ui.toggle({"auto": "Auto", "copy": "Copy clips first", "stream": "Stream clips"}) \
                     .bind_value(s, "clips_mode").props("dense no-caps")
                 ui.switch("CPU filters (skip GPU crop/scale/overlay)").bind_value(s, "cpu_filters")

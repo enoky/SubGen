@@ -41,7 +41,38 @@ my-video/
   script.txt           original script, used for the exact cue wording (optional)
   528Hz_ambient.m4a    background music (optional; see below)
   output/              narration.srt, narration.mp4 and narration_norm.wav are written here
+  subgen.json          the project's own options (optional; see below)
 ```
+
+### Project settings (`subgen.json`)
+
+Options a project or channel always uses can live in a `subgen.json` in the project folder, or
+in the folder above it for a whole channel whose videos each have their own folder. It holds the
+same options as the command line, named without the dashes:
+
+```json
+{
+  "position": "bottom",
+  "tint-opacity": 0,
+  "clips": "X001_storyboard/video"
+}
+```
+
+Switches take `true` or `false` (`"no-music": true`). The settings cover how the video looks and
+sounds and where the files are: `format`, `position`, `sentences`, `tint`, `tint-opacity`, `music`,
+`no-music`, `music-level`, `music-fade`, `music-fade-in`, `music-offset`, `start-gap`, `end-gap`,
+`lufs`, `true-peak`, `no-normalize`, `no-retime`, `retime-lead`, `retime-tail`, `audio`, `clips`,
+`script` and `output`. Options typed on the command line win over the file: `--normalize`,
+`--retime` and a `--music` file undo the file's `no-normalize`, `no-retime` and `no-music` for one
+run, and `--no-project-settings` ignores the file. The log shows which file was used and what it set.
+
+In the web UI, choosing the project folder loads its `subgen.json` into the form, and **Save as
+project settings** writes the form's options that differ from the defaults back to it. That way one
+channel can keep centred subtitles over an indigo wash and another bottom subtitles with no tint,
+without changing the form each time.
+
+`clips` may name a folder inside the project, such as the `video` folder the Chained Queue Runner
+uploads to Drive (`X001_storyboard/video`), so the clips needn't be copied into `clips/`.
 
 ## Usage
 
@@ -70,6 +101,7 @@ options (`--help` lists them all):
 
 ```text
 --srt-only            only write the SRT
+--review              a review copy (output/narration_review.mp4) with each clip's name in the corner
 --reuse-srt           re-render the video from output/narration.srt (e.g. after editing it)
 --position bottom     subtitles near the bottom instead of dead centre (landscape)
 --format shorts       force a 1080x1920 Short (portrait clips make one automatically)
@@ -142,6 +174,21 @@ shows it 0.05 s before the speech and holds it 0.3 s after (`--retime-lead`,
 With a script, words that don't match it and Whisper's segment-wide fallback times no
 longer stretch a sentence's timing. A reused SRT (`--reuse-srt`) is retimed too, keeping
 the original once as `narration.srt.bak`.
+
+### Speaking rate
+
+After transcribing, the log gives the narration's speaking rate: the words of `script.txt` (or of
+the subtitles, without a script) over the time from the first subtitle to the end of the last, for
+example `Speaking rate: 1,912 words (script) in 12:44 of narration, 150 words a minute`. Use it for
+the words-a-minute setting a script is planned with.
+
+### Review copy
+
+`--review` (or **Review copy** in the web UI) writes `output/narration_review.mp4`, the same video
+with each clip's name in the top-left corner while it is on screen: `clip0037` for
+`clip0037_seed123.mp4`, and `(held)` where the last frame is held. Watch it, note the clips to make
+again and type their names into the Chained Queue Runner's "Make these again" box. Once the new
+takes are in the clips folder, render without `--review`: only the newest take of each clip is used.
 
 ### Video
 

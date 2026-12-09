@@ -224,3 +224,21 @@ def test_gap_options():
     assert (args.start_gap, args.end_gap) == (dp.pad_audio.START_GAP, dp.pad_audio.END_GAP)
     args, _ = dp.build_parser().parse_known_args(["--start-gap", "0", "--end-gap", "3"])
     assert (args.start_gap, args.end_gap) == (0.0, 3.0)
+
+
+def test_speaking_rate_counts_the_script_over_the_narration(tmp_path, capsys):
+    subs = tmp_path / "narration.srt"
+    subs.write_text("1\n00:00:01,000 --> 00:00:31,000\nOne two.\n\n2\n00:00:32,000 --> 00:01:01,000\nThree.\n",
+                    encoding="utf-8")
+    assert dp.speaking_rate(subs) == (3, 60.0)  # no script: the subtitles' words
+    script = tmp_path / "script.txt"
+    script.write_text(" ".join(["word"] * 150), encoding="utf-8")
+    assert dp.speaking_rate(subs, script) == (150, 60.0)
+    dp.report_speaking_rate(subs, script)
+    assert "150 words (script) in 1:00 of narration, 150 words a minute" in capsys.readouterr().out
+
+
+def test_speaking_rate_without_subtitles(tmp_path):
+    subs = tmp_path / "narration.srt"
+    subs.write_text("", encoding="utf-8")
+    assert dp.speaking_rate(subs) is None

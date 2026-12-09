@@ -3,6 +3,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
+from PIL import ImageChops
 
 import srt2mp4 as s
 
@@ -395,3 +396,40 @@ def test_bottom_position_leaves_shorts_alone():
     shorts = s.shorts_phrase_style(s.VIDEO_STYLE)
     assert s.bottom_style(shorts) == shorts
     assert s.bottom_style(s.VIDEO_STYLE).text_bottom == s.LANDSCAPE_BOTTOM
+
+
+def test_review_cards_label_each_stretch_with_its_clip():
+    clips = [clip("clip0001_seed11.mp4", dur=4.0), clip("clip0002_seed22(2).mp4", dur=3.0)]
+    cues = [s.Cue(1.0, 5.0, "First line."), s.Cue(5.5, 6.5, "Second line.")]
+    cards = s.review_cards(cues, clips, total=8.0)
+    assert [tuple(c) for c in cards] == [
+        (0.0, 1.0, "", "clip0001"),
+        (1.0, 4.0, "First line.", "clip0001"),
+        (4.0, 5.0, "First line.", "clip0002"),  # the cue goes on, the clip changes
+        (5.0, 5.5, "", "clip0002"),
+        (5.5, 6.5, "Second line.", "clip0002"),
+        (6.5, 7.0, "", "clip0002"),
+        (7.0, 8.0, "", "clip0002 (held)"),  # past the clips, the last frame is held
+    ]
+
+
+def test_review_cards_without_a_take_name_use_the_file_name():
+    assert s.review_cards([], [clip("intro.mp4", dur=2.0)], total=2.0) == [s.Card(0.0, 2.0, "", "intro")]
+
+
+def test_stamp_label_draws_in_the_top_left_corner_only():
+    style = s.VIDEO_STYLE
+    card = s.render_card("", s.ImageFont.truetype(str(s.FONT_PATH), style.font_size), style, transparent=True)
+    stamped = s.stamp_label(card, "clip0037", style)
+    assert stamped.size == card.size and stamped.mode == card.mode
+    box = ImageChops.difference(card, stamped).getbbox()  # (left, top, right, bottom) of what changed
+    assert box is not None and box[2] < style.width // 4 and box[3] < style.height // 8
+
+
+def test_cards_with_labels_are_stamped(tmp_path):
+    stamped = []
+    s.build_card_timeline(
+        [s.Card(0.0, 1.0, "Hi.", "clip0001")], 24, 1.0, tmp_path,
+        lambda text: s.Image.new("RGBA", (8, 8)), stamp=lambda img, label: stamped.append(label) or img,
+    )
+    assert stamped == ["clip0001"]
