@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 import re
@@ -183,6 +184,63 @@ def parse_srt(path: Path) -> list[Cue]:
     ]
 
 
+class Card(NamedTuple):
+    """A stretch of the video with its subtitle (maybe empty) and, in a review copy, the clip shown."""
+    start: float
+    end: float
+    text: str
+    label: str = ""
+
+
+def clip_key(path: Path) -> str:
+    """The clip a file is a take of (clip0037 for clip0037_seed123.mp4), else its name."""
+    m = TAKE_NAME.match(path.stem)
+    return m["clip"] if m else path.stem
+
+
+def review_cards(cues: Sequence[TimedText], clips: Sequence[ClipInfo], total: float) -> list[Card]:
+    """The cues split where the clips change, each stretch labelled with the clip on screen, from
+    0 to ``total``. Past the last clip its last frame is held, labelled as such."""
+    spans: list[tuple[float, float, str]] = []
+    t = 0.0
+    for clip in clips:
+        spans.append((t, t + clip.duration, clip_key(clip.path)))
+        t += clip.duration
+    if spans and t < total:
+        spans.append((t, total, f"{spans[-1][2]} (held)"))
+    cues = sorted(cues, key=lambda c: c.start)
+    cue_starts, span_starts = [c.start for c in cues], [s for s, _, _ in spans]
+    bounds = sorted({0.0, total, *span_starts, *(e for _, e, _ in spans),
+                     *cue_starts, *(c.end for c in cues)})
+    cards: list[Card] = []
+    for a, b in zip(bounds, bounds[1:]):
+        if b > total or b - a <= 1e-9:
+            continue
+        mid = (a + b) / 2
+        i = bisect.bisect_right(cue_starts, mid) - 1
+        text = cues[i].text if i >= 0 and mid < cues[i].end else ""
+        j = bisect.bisect_right(span_starts, mid) - 1
+        label = spans[j][2] if j >= 0 and mid < spans[j][1] else ""
+        if cards and (cards[-1].text, cards[-1].label) == (text, label):
+            cards[-1] = cards[-1]._replace(end=b)
+        else:
+            cards.append(Card(a, b, text, label))
+    return cards
+
+
+def stamp_label(img: Image.Image, label: str, style: Style) -> Image.Image:
+    """Write ``label`` small in the top-left corner (inside the title-safe area), white on a dark box."""
+    font = ImageFont.truetype(str(FONT_PATH), max(20, round(style.height * 0.03)))
+    pad, margin = font.size // 3, round(min(style.width, style.height) * 0.05)
+    left, top, right, bottom = font.getbbox(label)
+    box = (margin, margin, margin + right - left + 2 * pad, margin + bottom - top + 2 * pad)
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    draw.rounded_rectangle(box, radius=pad, fill=(0, 0, 0, 170))
+    draw.text((margin + pad - left, margin + pad - top), label, font=font, fill=(255, 255, 255, 255))
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert(img.mode)
+
+
 def wrap(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
     lines, current = [], ""
     for word in text.split():
@@ -268,17 +326,19 @@ def build_card_timeline(
     total: float,
     work: Path,
     draw: Callable[[str], Image.Image],
+    stamp: Callable[[Image.Image, str], Image.Image] | None = None,
 ) -> tuple[Path, int]:
     """Render one PNG per cue into ``work`` and write an ffconcat list holding each
     for its duration. Every boundary is snapped to a frame index so durations never
-    drift from the audio. Returns the list path and the total frame count."""
+    drift from the audio. Returns the list path and the total frame count. A cue with
+    a ``label`` (a review copy's clip name) gets it drawn by ``stamp``."""
     fps_f = float(fps)
 
     def frame(t: float) -> int:
         return round(t * fps_f)
 
     blank = work / "blank.png"
-    jobs = [(blank, "")]
+    jobs = [(blank, "", "")]
     entries, cursor = [], 0
     for i, cue in enumerate(cues, 1):
         f0, f1 = max(frame(cue.start), cursor), frame(cue.end)
@@ -287,15 +347,18 @@ def build_card_timeline(
         if f0 > cursor:
             entries.append((blank, f0 - cursor))
         card = work / f"{i:05d}.png"
-        jobs.append((card, cue.text))
+        jobs.append((card, cue.text, getattr(cue, "label", "")))
         entries.append((card, f1 - f0))
         cursor = f1
 
     # Drawing and PNG compression mostly release the GIL, so threads help. These
     # files are temporary, so favor speed over size.
-    def save(job: tuple[Path, str]) -> None:
-        job_path, text = job
-        draw(text).save(job_path, compress_level=1)
+    def save(job: tuple[Path, str, str]) -> None:
+        job_path, text, label = job
+        img = draw(text)
+        if label and stamp is not None:
+            img = stamp(img, label)
+        img.save(job_path, compress_level=1)
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
         list(tqdm(pool.map(save, jobs), total=len(jobs), desc="Rendering subtitle frames", unit="cue"))
@@ -1120,11 +1183,12 @@ def render_clip_video(
     cpu_filters: bool = False,
     check_only: bool = False,
     fmt: str = "auto",
+    review: bool = False,
 ) -> Path:
     """Render ``cues`` over the clips. ``check_only`` stops after choosing the route
     (probing the clips and checking the GPU routes), without encoding. ``fmt`` is
     ``landscape`` (1920x1080), ``shorts`` (1080x1920) or ``auto`` (portrait clips make
-    a Short)."""
+    a Short). ``review`` writes each clip's name in the corner while it is on screen."""
     clip_paths = find_clips(clips)
     infos = probe_clips(clip_paths, probe_cache)
     narration = media_duration(audio_path)
@@ -1157,8 +1221,12 @@ def render_clip_video(
             print(f"Would encode with {enc} ({ROUTE_LABELS[mode]})", flush=True)
             return output_path
 
+        if review:
+            print("Review copy: each clip's name is shown in the corner", flush=True)
+            cues = review_cards(cues, infos, narration)
         cards_list, _ = build_card_timeline(
-            cues, plan.fps, narration, work, lambda text: render_card(text, font, style, transparent=True)
+            cues, plan.fps, narration, work, lambda text: render_card(text, font, style, transparent=True),
+            stamp=(lambda img, label: stamp_label(img, label, style)) if review else None,
         )
         clips_list = work / "clips.txt"
         with clips_list.open("w", encoding="utf-8") as fh:
@@ -1194,6 +1262,7 @@ def render_video(
     probe_cache: Path | None = None,
     cpu_filters: bool = False,
     fmt: str = "auto",
+    review: bool = False,
 ) -> Path:
     """Render cues over the audio of ``audio_path`` (audio or video) into ``output_path``.
     ``fmt``: ``landscape``, ``shorts`` (1080x1920) or ``auto`` (follow the clips;
@@ -1210,7 +1279,7 @@ def render_video(
     if background_clips is not None:
         return render_clip_video(
             cues, audio_path, output_path, background_clips, encoder, frames_dir, style or VIDEO_STYLE, probe_cache,
-            cpu_filters, fmt=fmt,
+            cpu_filters, fmt=fmt, review=review,
         )
 
     style = style_for_format(style or STYLE, fmt)
@@ -1275,6 +1344,8 @@ def main(argv: list[str] | None = None) -> int:
         "--encoder", choices=ENCODERS, default="auto",
         help="auto: h264_nvenc then libx264 (bluescreen); hevc_nvenc, h264_nvenc, then libx264 (--clips).",
     )
+    ap.add_argument("--review", action="store_true",
+                    help="Show each clip's name (clip0037) in the corner while it is on screen (with --clips).")
     ap.add_argument("--keep-frames", action="store_true", help="Keep the rendered PNGs next to the output.")
     ap.add_argument("--check", action="store_true", help="Print which GPU features this ffmpeg supports and exit.")
     args = ap.parse_args(argv)
@@ -1296,7 +1367,7 @@ def main(argv: list[str] | None = None) -> int:
         style = bottom_style(style)
     output = render_video(
         cues, args.audio, args.output or args.srt.with_suffix(".mp4"), args.encoder, args.keep_frames,
-        background_clips=args.clips, cpu_filters=args.cpu_filters, style=style, fmt=args.fmt,
+        background_clips=args.clips, cpu_filters=args.cpu_filters, style=style, fmt=args.fmt, review=args.review,
     )
     print(f"Wrote {output}")
     return 0

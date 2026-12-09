@@ -8,6 +8,8 @@ Expected layout under ``--root`` (Colab: /content/drive/MyDrive/subgen):
     528Hz_ambient.m4a   background music under the narration, if present (optional;
                         if missing, the one in MyDrive/subgen is used)
     output/             narration.srt, narration.mp4 and narration_norm.wav are written here
+    subgen.json         the project's own options (optional; or one in the folder above for a
+                        whole channel), e.g. {"position": "bottom", "tint-opacity": 0}
 
 The narration is first loudness-normalized for YouTube (-14 LUFS, -1.5 dBTP,
 48 kHz) and padded to a quiet start and end (--start-gap, --end-gap); that audio
@@ -37,6 +39,7 @@ Usage (Colab, after mounting Drive):
     !python -m drive_pipeline --root /content/drive/MyDrive/subgen_shorts   # a YouTube Short
         (Shorts show short phrases; --sentences shows whole sentences)
         (portrait clips make a 1080x1920 Short automatically; --format shorts/landscape forces it)
+    !python -m drive_pipeline --review                   # output/narration_review.mp4 with clip names
     !python -m drive_pipeline --stream-clips             # read clips from Drive during the encode
     !python -m drive_pipeline --check-routes             # just check which video route works (~1 min)
     !python -m drive_pipeline --benchmark                # time each video route and the Drive read speed
@@ -50,6 +53,7 @@ import json
 import os
 from dataclasses import replace
 import shutil
+import sys
 from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
@@ -258,6 +262,33 @@ def match_srt_to_padding(out_dir: Path, local_out: Path, srt_name: str, words_na
 MIX_META = ".narration_mix.json"
 
 
+def speaking_rate(srt_path: Path, script_path: Path | None = None) -> tuple[int, float] | None:
+    """(words, seconds) of the narration: the script's words if there is one, else the subtitles',
+    over the time from the first subtitle to the end of the last. The quiet added at the start and
+    end is outside that span, so this is the voice's own rate, the figure a script writer plans
+    the length with. None without subtitles."""
+    cues = list(srt.parse(srt_path.read_text(encoding="utf-8-sig")))
+    if not cues:
+        return None
+    if script_path is not None and script_path.is_file():
+        text = script_path.read_text(encoding="utf-8-sig")
+    else:
+        text = " ".join(cue.content for cue in cues)
+    seconds = (cues[-1].end - cues[0].start).total_seconds()
+    return len(text.split()), seconds
+
+
+def report_speaking_rate(srt_path: Path, script_path: Path | None = None) -> None:
+    rate = speaking_rate(srt_path, script_path)
+    if rate is None or rate[1] <= 0:
+        return
+    words, seconds = rate
+    source = "script" if script_path is not None and script_path.is_file() else "subtitles"
+    minutes, rest = divmod(round(seconds), 60)
+    print(f"Speaking rate: {words:,} words ({source}) in {minutes}:{rest:02d} of narration, "
+          f"{words / seconds * 60:.0f} words a minute", flush=True)
+
+
 def mixed_narration(
     narration: Path, music_src: Path, work_in: Path, level: float, fade: float,
     narration_lufs: float | None, true_peak: float, offset: float = 0.0, fade_in: float = 0.0,
@@ -315,6 +346,89 @@ def copy_clips(srcs: list[Path], dst_dir: Path, workers: int = 16) -> list[Path]
     print(f"Clips ready locally: {total / 1e9:.1f} GB in {took:.0f}s ({total / 1e6 / max(took, 1e-6):.0f} MB/s)",
           flush=True)
     return [dst_dir / s.name for s in srcs]
+
+
+SETTINGS_FILE = "subgen.json"
+# What a project or channel keeps in its settings file: how its videos look and sound, and where its
+# files are. How the job runs (--srt-only, --work, the GPU route...) stays on the command line.
+PROJECT_OPTIONS = (
+    "format", "position", "sentences", "tint", "tint-opacity",
+    "music", "no-music", "music-level", "music-fade", "music-fade-in", "music-offset",
+    "start-gap", "end-gap", "lufs", "true-peak", "no-normalize",
+    "no-retime", "retime-lead", "retime-tail",
+    "audio", "clips", "script", "output",
+)
+
+
+def find_project_settings(root: Path) -> Path | None:
+    """The settings file of a project: in its folder, or else in the folder above (one file for a
+    channel whose videos each have a folder of their own)."""
+    for folder in (root, root.parent):
+        path = folder / SETTINGS_FILE
+        if path.is_file():
+            return path
+    return None
+
+
+def project_settings_argv(path: Path, parser: argparse.ArgumentParser) -> list[str]:
+    """A settings file as command-line options, e.g. {"position": "bottom", "no-music": true} gives
+    ["--position", "bottom", "--no-music"]. Options typed on the command line come after these, so
+    they win."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"{path} is not valid JSON: {error}") from error
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} must hold one JSON object, e.g. {{\"position\": \"bottom\"}}.")
+    actions = {flag: action for action in parser._actions for flag in action.option_strings}
+    argv: list[str] = []
+    for name, value in data.items():
+        if name not in PROJECT_OPTIONS:
+            raise SystemExit(f"{path}: unknown setting {name!r}. Settings: {', '.join(PROJECT_OPTIONS)}.")
+        flag = f"--{name}"
+        if actions[flag].nargs == 0:  # a switch such as --no-music
+            if not isinstance(value, bool):
+                raise SystemExit(f"{path}: {name} takes true or false, not {value!r}.")
+            if value:
+                argv.append(flag)
+        elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            argv += [flag, str(value)]
+        else:
+            raise SystemExit(f"{path}: {name} takes a number or text, not {value!r}.")
+    return argv
+
+
+def project_settings_from_args(argv: list[str]) -> dict:
+    """The settings file that holds the project options of a command line, leaving out those at
+    their default (the web UI saves its form this way)."""
+    parser = build_parser()
+    args, _ = parser.parse_known_args(argv)
+    defaults = {action.dest: action.default for action in parser._actions}
+    actions = {flag: action for action in parser._actions for flag in action.option_strings}
+    settings: dict = {}
+    for name in PROJECT_OPTIONS:
+        dest = actions[f"--{name}"].dest
+        value = getattr(args, dest)
+        if value == defaults[dest]:
+            continue
+        if name == "tint":
+            value = "#{:02X}{:02X}{:02X}".format(*value)
+        settings[name] = value
+    return settings
+
+
+def apply_project_settings(argv: list[str], parser: argparse.ArgumentParser) -> list[str]:
+    """argv with the project's settings file put in front, unless --no-project-settings."""
+    args, _ = parser.parse_known_args(argv)
+    if args.no_project_settings:
+        return argv
+    root = args.root or default_root()
+    path = find_project_settings(root) if root is not None and root.is_dir() else None
+    if path is None:
+        return argv
+    settings = project_settings_argv(path, parser)
+    print(f"Settings from {path}: {' '.join(settings) or '(none)'}", flush=True)
+    return settings + argv
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -429,6 +543,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--true-peak", type=float, default=normalize_audio.TARGET_TP,
         help=f"Narration true-peak ceiling in dBTP (default {normalize_audio.TARGET_TP:g}).",
     )
+    ap.add_argument(
+        "--review", action="store_true",
+        help="Make a review copy, output/<narration>_review.mp4, with each clip's name (clip0037) in the "
+             "corner while it is on screen: note the bad ones and type their names into the runner's "
+             "\"Make these again\".",
+    )
+    ap.add_argument(
+        "--no-project-settings", action="store_true",
+        help=f"Ignore the project's {SETTINGS_FILE} (looked for in --root, then the folder above it).",
+    )
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--srt-only", action="store_true", help="Only write the SRT; skip the video.")
     mode.add_argument("--reuse-srt", action="store_true", help="Skip transcription and render the existing output SRT.")
@@ -436,7 +560,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args, subgen_args = build_parser().parse_known_args(argv)
+    parser = build_parser()
+    argv = apply_project_settings(list(sys.argv[1:] if argv is None else argv), parser)
+    args, subgen_args = parser.parse_known_args(argv)
     started = time.monotonic()
 
     root = args.root or default_root()
@@ -456,7 +582,8 @@ def main(argv: list[str] | None = None) -> int:
     script_src = root / args.script
     out_dir = root / args.output
     out_dir.mkdir(parents=True, exist_ok=True)
-    srt_name, mp4_name = f"{audio_src.stem}.srt", f"{audio_src.stem}.mp4"
+    srt_name = f"{audio_src.stem}.srt"
+    mp4_name = f"{audio_src.stem}_review.mp4" if args.review else f"{audio_src.stem}.mp4"
     words_name, phrases_name = f"{audio_src.stem}.words.json", f"{audio_src.stem}_phrases.srt"
     bottom_name = f"{audio_src.stem}_bottom.srt"
 
@@ -532,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copyfile(srt_path, out_dir / srt_name)
         save_srt_speech_start(out_dir, padding.speech_start)
         print(f"Saved {out_dir / srt_name}", flush=True)
+        report_speaking_rate(srt_path, script_src)
         if (local_out / words_name).is_file():
             shutil.copyfile(local_out / words_name, out_dir / words_name)
 
@@ -586,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
             probe_cache=out_dir / ".clip_info_cache.json", cpu_filters=args.cpu_filters,
             style=style,
             fmt=args.fmt,
+            review=args.review,
         )
         print(f"Copying video to {out_dir / mp4_name}", flush=True)
         shutil.copyfile(mp4_path, out_dir / mp4_name)
