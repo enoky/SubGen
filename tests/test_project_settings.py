@@ -36,6 +36,24 @@ def test_the_command_line_wins(tmp_path):
     assert args.position == "center" and args.start_gap == 0.5
 
 
+def test_the_command_line_undoes_the_files_switches(tmp_path):
+    root = project(tmp_path, {"no-music": True, "no-normalize": True, "no-retime": True})
+    kept = parse(["--root", str(root)])
+    assert kept.no_music and kept.no_normalize and kept.no_retime
+    args = parse(["--root", str(root), "--music", "rain.m4a", "--normalize", "--retime"])
+    assert not args.no_music and args.music == "rain.m4a"
+    assert not args.no_normalize and not args.no_retime
+    assert not parse(["--root", str(root), "--music=rain.m4a"]).no_music
+    assert parse(["--root", str(root), "--music-level", "0.1"]).no_music
+
+
+def test_positive_switches_default_to_on():
+    args = dp.build_parser().parse_args([])
+    assert args.no_normalize is False and args.no_retime is False
+    assert dp.project_settings_from_args(["--normalize", "--retime"]) == {}
+    assert dp.project_settings_from_args(["--no-retime"]) == {"no-retime": True}
+
+
 def test_a_channel_file_in_the_folder_above(tmp_path):
     root = project(tmp_path, {"tint": "#102030"}, where="..")
     assert parse(["--root", str(root)]).tint == (0x10, 0x20, 0x30)

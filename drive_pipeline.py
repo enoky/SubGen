@@ -403,7 +403,7 @@ def project_settings_from_args(argv: list[str]) -> dict:
     their default (the web UI saves its form this way)."""
     parser = build_parser()
     args, _ = parser.parse_known_args(argv)
-    defaults = {action.dest: action.default for action in parser._actions}
+    defaults = {action.dest: parser.get_default(action.dest) for action in parser._actions}
     actions = {flag: action for action in parser._actions for flag in action.option_strings}
     settings: dict = {}
     for name in PROJECT_OPTIONS:
@@ -427,6 +427,10 @@ def apply_project_settings(argv: list[str], parser: argparse.ArgumentParser) -> 
     if path is None:
         return argv
     settings = project_settings_argv(path, parser)
+    # The file's flags come first, so the command line wins: --normalize and --retime undo the file's
+    # no-normalize and no-retime, and a --music typed for this run undoes its no-music.
+    if "--no-music" in settings and any(a == "--music" or a.startswith("--music=") for a in argv):
+        settings.remove("--no-music")
     print(f"Settings from {path}: {' '.join(settings) or '(none)'}", flush=True)
     return settings + argv
 
@@ -467,11 +471,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the GPU filter routes (crop/scale/overlay on the CPU; slower, GPU still decodes/encodes).",
     )
     ap.add_argument("--no-normalize", action="store_true", help="Skip loudness normalization of the narration.")
+    ap.add_argument("--normalize", dest="no_normalize", action="store_false", default=argparse.SUPPRESS,
+                    help="Normalize the narration (the default): overrides no-normalize in subgen.json.")
     ap.add_argument(
         "--music", default="528Hz_ambient.m4a",
         help="Background music file name inside --root, used if it exists (default 528Hz_ambient.m4a).",
     )
-    ap.add_argument("--no-music", action="store_true", help="Don't add background music.")
+    ap.add_argument("--no-music", action="store_true",
+                    help="Don't add background music. A --music on the command line overrides it in subgen.json.")
     ap.add_argument(
         "--music-level", type=float, default=background_music.DEFAULT_LEVEL,
         help=f"Music loudness relative to the narration in LU (default {background_music.DEFAULT_LEVEL:g}; "
@@ -521,6 +528,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep subtitle times as they are. By default they are snapped to the speech, "
              "including a reused SRT (the original is kept once as narration.srt.bak).",
     )
+    ap.add_argument("--retime", dest="no_retime", action="store_false", default=argparse.SUPPRESS,
+                    help="Snap subtitle times to the speech (the default): overrides no-retime in subgen.json.")
     ap.add_argument("--retime-lead", type=float, default=retime.LEAD,
                     help=f"Seconds a subtitle appears before its speech (default {retime.LEAD:g}).")
     ap.add_argument("--retime-tail", type=float, default=retime.TAIL,

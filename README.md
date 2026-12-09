@@ -62,8 +62,9 @@ Switches take `true` or `false` (`"no-music": true`). The settings cover how the
 sounds and where the files are: `format`, `position`, `sentences`, `tint`, `tint-opacity`, `music`,
 `no-music`, `music-level`, `music-fade`, `music-fade-in`, `music-offset`, `start-gap`, `end-gap`,
 `lufs`, `true-peak`, `no-normalize`, `no-retime`, `retime-lead`, `retime-tail`, `audio`, `clips`,
-`script` and `output`. Options typed on the command line win over the file;
-`--no-project-settings` ignores it. The log shows which file was used and what it set.
+`script` and `output`. Options typed on the command line win over the file: `--normalize`,
+`--retime` and a `--music` file undo the file's `no-normalize`, `no-retime` and `no-music` for one
+run, and `--no-project-settings` ignores the file. The log shows which file was used and what it set.
 
 In the web UI, choosing the project folder loads its `subgen.json` into the form, and **Save as
 project settings** writes the form's options that differ from the defaults back to it. That way one
